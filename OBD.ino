@@ -1470,6 +1470,56 @@ static void boost_set_target(float bar, bool ok) {
                      : (float)BOOST_ARC_MIN;
 }
 
+// Test: Ladedruck-Ring als Regenbogen. 1 = Farbe laeuft stufenlos von blau (-0,6 bar)
+// ueber cyan, gruen, gelb, orange bis rot (+2,0 bar) entlang des Rings, die Zahl nimmt
+// die Farbe ihres Wertes an. 0 = bisherige Farbstufen (cyan/lila/orange/rot).
+#define BOOST_RAINBOW 1
+
+#if BOOST_RAINBOW
+static lv_image_dsc_t boostRainbowImg;
+static bool boostRainbowOk = false;
+
+// Farbton zum Wert (Centibar): 240 = blau ... 0 = rot
+static uint32_t boost_rainbow_hex(float cb) {
+  float t = (cb - BOOST_ARC_MIN) / (float)(BOOST_ARC_MAX - BOOST_ARC_MIN);
+  t = constrain(t, 0.0f, 1.0f);
+  lv_color_t c = lv_color_hsv_to_rgb((uint16_t)lroundf(240.0f * (1.0f - t)), 100, 100);
+  return ((uint32_t)c.red << 16) | ((uint32_t)c.green << 8) | c.blue;
+}
+
+// Einmal beim Aufbau: Bild mit dem Farbverlauf rund um den Ring (RGB565 im PSRAM).
+// LVGL zeichnet damit nur den gefuellten Teil des Rings, also wie eine Maske.
+static void boost_rainbow_build(void) {
+  const int d = BOOST_RING_D;
+  uint16_t *px = (uint16_t*)heap_caps_malloc((size_t)d * d * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!px) return;                         // kein Speicher: einfach alte Farbstufen
+  const float c = (d - 1) / 2.0f;
+  const float rOut = d / 2.0f + 1.0f, rIn = d / 2.0f - BOOST_RING_W - 1.0f;
+  for (int y = 0; y < d; y++) {
+    for (int x = 0; x < d; x++) {
+      float dx = x - c, dy = y - c, r = sqrtf(dx * dx + dy * dy);
+      if (r < rIn || r > rOut) { px[y * d + x] = 0; continue; }
+      // Winkel wie bei lv_arc: 0 Grad = rechts, im Uhrzeigersinn; Skala 135..405 Grad
+      float a = atan2f(dy, dx) * 57.29578f;
+      if (a < 0) a += 360.0f;
+      if (a < 90.0f) a += 360.0f;              // rechte untere Ecke gehoert zum Skalenende
+      float cb = BOOST_ARC_MIN + (a - 135.0f) / 270.0f * (BOOST_ARC_MAX - BOOST_ARC_MIN);
+      uint32_t h = boost_rainbow_hex(cb);
+      px[y * d + x] = (uint16_t)(((h >> 8) & 0xF800) | ((h >> 5) & 0x07E0) | ((h & 0xFF) >> 3));
+    }
+  }
+  memset(&boostRainbowImg, 0, sizeof(boostRainbowImg));
+  boostRainbowImg.header.magic = LV_IMAGE_HEADER_MAGIC;
+  boostRainbowImg.header.cf = LV_COLOR_FORMAT_RGB565;
+  boostRainbowImg.header.w = d;
+  boostRainbowImg.header.h = d;
+  boostRainbowImg.header.stride = d * 2;
+  boostRainbowImg.data = (const uint8_t*)px;
+  boostRainbowImg.data_size = (uint32_t)d * d * 2;
+  boostRainbowOk = true;
+}
+#endif
+
 static void boost_draw(void) {
   int cb = (int)lroundf(boostShownCb);
   uint32_t col = !boostTargetOk ? C_MUTED
@@ -1477,6 +1527,9 @@ static void boost_draw(void) {
                : cb > 50  ? C_ORANGE
                : cb < 0   ? C_CYAN    // Unterdruck = cyan
                : C_PURPLE;
+#if BOOST_RAINBOW
+  if (boostTargetOk && boostRainbowOk) col = boost_rainbow_hex(cb);
+#endif
   int txt = boostTargetOk ? cb : -9999;
   if (txt != boostDrawnTxt) {
     boostDrawnTxt = txt;
@@ -1491,6 +1544,11 @@ static void boost_draw(void) {
     boostDrawnCol = col;
     lv_obj_set_style_arc_color(boost_arc, lv_color_hex(col), LV_PART_INDICATOR);
     lv_obj_set_style_text_color(lbl_boost_val, lv_color_hex(col), 0);
+#if BOOST_RAINBOW
+    // Regenbogen nur mit Wert; bei N/A der graue Punkt wie bisher
+    if (boostRainbowOk)
+      lv_obj_set_style_arc_image_src(boost_arc, boostTargetOk ? &boostRainbowImg : NULL, LV_PART_INDICATOR);
+#endif
   }
 }
 
@@ -1530,6 +1588,9 @@ static void build_page_boost(void) {
   // Kein Titel: "BOOST" steht in der Mitte, dadurch sind Ringe und Schrift groesser.
   // Radien (px vom Mittelpunkt): Schaltblitz 223..235 | Ladedruck 182..212 | Oel 150..170
   boost_arc = make_gauge(scr, BOOST_RING_D, BOOST_RING_W, BOOST_ARC_MIN, BOOST_ARC_MAX, C_PURPLE);
+#if BOOST_RAINBOW
+  boost_rainbow_build();
+#endif
   oil_arc   = make_gauge(scr, OIL_RING_D,   OIL_RING_W,   OIL_ARC_MIN,   OIL_ARC_MAX,   C_CYAN);
 
   // ── Mitte: BOOST + Wert + Einheit ─────────────────────────────

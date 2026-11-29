@@ -93,6 +93,11 @@ int main(){
   gBoostBar=1.20f; refresh_boost();
   for(int i=1;i<=14;i++){ fakeMs+=30; boost_smooth_cb(nullptr); printf(" %dms=%.2f",i*30,boostShownCb/100.0f); }
   printf("\n");
+  // Ladedruckseite bei mehreren Werten (Farbverlauf ansehen)
+  { const float v[]={-0.40f,0.50f,1.20f,1.95f}; shiftActive=false; lv_obj_add_flag(warn_box,LV_OBJ_FLAG_HIDDEN); shift_blink_cb(nullptr);
+    for(int i=0;i<4;i++){ gBoostBar=v[i]; gRPM=2000; refresh_boost(); boostSnap=true; boost_smooth_cb(nullptr);
+      shift_blink_cb(nullptr); lv_screen_load(screens[PAGE_BOOST]); fakeMs+=1000; lv_refr_now(display);
+      char fn[64]; snprintf(fn,64,"out_boost_v%d.ppm",i); save(fn); } }
   printf("Gesamt ausserhalb: %d\n",total);
   return total ? 1 : 0;
 }
