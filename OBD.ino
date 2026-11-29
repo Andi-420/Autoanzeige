@@ -1448,6 +1448,81 @@ static void boost_peak_cb(lv_timer_t *t) {
   lv_obj_remove_flag(boost_peak_in, LV_OBJ_FLAG_HIDDEN);
 }
 
+// Fluessige Ladedruck-Anzeige: Ring und Zahl springen nicht sofort auf jeden neuen
+// OBD-Wert, sondern laufen wie ein gedaempfter Zeiger dorthin: sanft anfahren, zuegig
+// laufen, ohne Ueberschwingen ankommen. Bei einem Sprung ist nach ~2x BOOST_SMOOTH_MS
+// gut die Haelfte des Weges geschafft, nach ~4x rund 90 %.
+// Kleiner = schneller/zappeliger, groesser = ruhiger/traeger.
+#define BOOST_SMOOTH_MS       75.0f
+#define BOOST_SMOOTH_TICK_MS  30
+static float boostTargetCb = BOOST_ARC_MIN;   // letzter echter Wert (Centibar)
+static float boostShownCb  = BOOST_ARC_MIN;   // gerade angezeigter Wert
+static float boostVelCb    = 0.0f;            // Zeigergeschwindigkeit (Centibar/ms)
+static bool  boostTargetOk = false;           // Steuergeraet antwortet
+static bool  boostSnap = true;                // naechstes Zeichnen ohne Uebergang
+static int   boostDrawnArc = -10000, boostDrawnTxt = -10000;
+static uint32_t boostDrawnCol = 0xFFFFFFFF;
+
+static void boost_set_target(float bar, bool ok) {
+  if (ok != boostTargetOk) boostSnap = true;  // N/A <-> Wert: nicht animieren
+  boostTargetOk = ok;
+  boostTargetCb = ok ? constrain(bar * 100.0f, (float)BOOST_ARC_MIN, (float)BOOST_ARC_MAX)
+                     : (float)BOOST_ARC_MIN;
+}
+
+static void boost_draw(void) {
+  int cb = (int)lroundf(boostShownCb);
+  uint32_t col = !boostTargetOk ? C_MUTED
+               : cb > 100 ? C_RED
+               : cb > 50  ? C_ORANGE
+               : cb < 0   ? C_CYAN    // Unterdruck = cyan
+               : C_PURPLE;
+  int txt = boostTargetOk ? cb : -9999;
+  if (txt != boostDrawnTxt) {
+    boostDrawnTxt = txt;
+    char buf[16];
+    if (boostTargetOk) snprintf(buf, sizeof(buf), "%+.2f", cb / 100.0f);
+    else               snprintf(buf, sizeof(buf), "N/A");
+    lv_label_set_text(lbl_boost_val, buf);
+    lv_obj_align(lbl_boost_val, LV_ALIGN_CENTER, 0, BOOST_Y_VAL);
+  }
+  if (cb != boostDrawnArc) { boostDrawnArc = cb; lv_arc_set_value(boost_arc, cb); }
+  if (col != boostDrawnCol) {
+    boostDrawnCol = col;
+    lv_obj_set_style_arc_color(boost_arc, lv_color_hex(col), LV_PART_INDICATOR);
+    lv_obj_set_style_text_color(lbl_boost_val, lv_color_hex(col), 0);
+  }
+}
+
+static void boost_smooth_cb(lv_timer_t *t) {
+  static uint32_t last = 0;
+  uint32_t now = millis();
+  float dt = last ? (float)(now - last) : 0.0f;
+  last = now;
+  if (curPage != PAGE_BOOST || !boost_arc) { boostSnap = true; return; }
+  if (boostSnap || dt > 500.0f) {
+    boostShownCb = boostTargetCb;            // Seite neu betreten / lange Pause: direkt
+    boostVelCb = 0.0f;
+    boostSnap = false;
+  } else {
+    // Kritisch gedaempfte Feder, in 5-ms-Schritten gerechnet (stabil auch bei Rucklern)
+    const float w = 1.0f / BOOST_SMOOTH_MS;
+    while (dt > 0.0f) {
+      float h = dt > 5.0f ? 5.0f : dt;
+      dt -= h;
+      float before = boostTargetCb - boostShownCb;
+      boostVelCb += (w * w * before - 2.0f * w * boostVelCb) * h;
+      boostShownCb += boostVelCb * h;
+      // nie ueber den echten Wert hinaus anzeigen
+      if ((boostTargetCb - boostShownCb) * before <= 0.0f) { boostShownCb = boostTargetCb; boostVelCb = 0.0f; }
+    }
+    if (fabsf(boostTargetCb - boostShownCb) < 0.3f && fabsf(boostVelCb) < 0.002f) {
+      boostShownCb = boostTargetCb; boostVelCb = 0.0f;
+    }
+  }
+  boost_draw();
+}
+
 static void build_page_boost(void) {
   lv_obj_t *scr = make_screen();
   screens[PAGE_BOOST] = scr;
@@ -1539,6 +1614,7 @@ static void build_page_boost(void) {
     *pk[i] = l;
   }
   lv_timer_create(boost_peak_cb, 40, nullptr);
+  lv_timer_create(boost_smooth_cb, BOOST_SMOOTH_TICK_MS, nullptr);
 
   // Knopf zur Oel-Suche (fuer Autos ohne Standard-PID 0x5C, z.B. VAG)
   lv_obj_t *bs = make_button(scr, 130, 32, C_MUTED, "OEL-SUCHE", &lv_font_montserrat_12);
@@ -1563,17 +1639,9 @@ static void refresh_boost(void) {
   shiftActive = ecuOk && rpm >= SHIFT_RPM;   // Blinken selbst macht shift_blink_cb
 
   // ── Ladedruck-Arc + Label ───────────────────────────────────
-  // Steuergeraet schweigt (Zuendung aus): kein alter Wert, sondern N/A und leerer Ring
-  char buf[16];
-  if (ecuOk) snprintf(buf, sizeof(buf), "%+.2f", boostBar);
-  else       snprintf(buf, sizeof(buf), "N/A");
-  lv_label_set_text(lbl_boost_val, buf);
-  lv_obj_align(lbl_boost_val, LV_ALIGN_CENTER, 0, BOOST_Y_VAL);
-
-  int boostArcVal = (int)roundf(boostBar * 100.0f); // bar -> centibar
-  boostArcVal = constrain(boostArcVal, BOOST_ARC_MIN, BOOST_ARC_MAX);
-  if (!ecuOk) boostArcVal = BOOST_ARC_MIN;
-  lv_arc_set_value(boost_arc, boostArcVal);
+  // Hier nur den Zielwert setzen; boost_smooth_cb() laesst Ring und Zahl fluessig
+  // dorthin laufen. Spitzenwert und Max-Strich kommen weiter aus den Rohwerten.
+  boost_set_target(boostBar, ecuOk);
 
   // Roter Strich quer ueber den Ring beim hoechsten Ladedruck dieser Fahrt (erst sichtbar,
   // sobald Ueberdruck erreicht wurde). Erfasst wird er auf jeder Seite (trip_update).
@@ -1585,14 +1653,7 @@ static void refresh_boost(void) {
     lv_obj_remove_flag(boost_max_line, LV_OBJ_FLAG_HIDDEN);
   }
 
-  uint32_t boostCol = boostBar > 1.0f ? C_RED
-                     : boostBar > 0.5f ? C_ORANGE
-                     : boostBar < 0.0f ? C_CYAN   // Unterdruck = cyan
-                     : C_PURPLE;
-  if (!ecuOk) boostCol = C_MUTED;
-  lv_obj_set_style_arc_color(boost_arc, lv_color_hex(boostCol), LV_PART_INDICATOR);
-  lv_obj_set_style_text_color(lbl_boost_val, lv_color_hex(boostCol), 0);
-
+  char buf[16];
   // ── Oel-Temperatur-Arc + Label ───────────────────────────────
   // Farblogik: -20..60=CYAN | 60..80=TEAL | 80..105=GREEN | >105=RED
   // Bei NO DATA (oilOk==false) => CYAN
