@@ -68,7 +68,7 @@ int main(){
   for(int p=0;p<PAGE_TOTAL;p++){
     curPage=p;
     if(p==PAGE_MAIN)  refresh_main();
-    if(p==PAGE_BOOST){ refresh_boost(); gBoostBar=1.20f; refresh_boost(); shift_blink_cb(nullptr); boostPeakMs=fakeMs; boost_peak_cb(nullptr); }
+    if(p==PAGE_BOOST){ refresh_boost(); gBoostBar=1.20f; refresh_boost(); boost_smooth_cb(nullptr); shift_blink_cb(nullptr); boostPeakMs=fakeMs; boost_peak_cb(nullptr); }
     if(p==PAGE_TRIP)  refresh_trip();  // Max-Strich bei 1.85, Schaltblitz einmal "an"
     if(p==PAGE_DTC)   refresh_dtc_ui();
     if(p==PAGE_ACCEL) refresh_accel();
@@ -85,8 +85,26 @@ int main(){
   // Neuer Fehlercode ueber der Ladedruckseite (Kuehlwasser/Oel wieder normal)
   gOilTemp=95; gCoolant=90; warn_check_temps();
   dtcCount=2; dtcList[0]="P0301"; dtcList[1]="P0420"; dtc_check_new(); warn_update();
-  curPage=PAGE_BOOST; refresh_boost(); lv_screen_load(screens[PAGE_BOOST]); fakeMs+=1000; lv_refr_now(display);
+  curPage=PAGE_BOOST; refresh_boost(); boost_smooth_cb(nullptr); lv_screen_load(screens[PAGE_BOOST]); fakeMs+=1000; lv_refr_now(display);
   save("out_warn_dtc.ppm"); printf("Seite warn_dtc:\n"); total+=check(lv_layer_top(),"warn_dtc");
+  // Ladedruck-Glaettung: Sprung 0.20 -> 1.20 bar, Anzeige alle 30 ms
+  printf("Ladedruck-Sprung 0.20 -> 1.20 bar:");
+  curPage=PAGE_BOOST; gEcuOK=true; gBoostBar=0.20f; refresh_boost(); boost_smooth_cb(nullptr);
+  gBoostBar=1.20f; refresh_boost();
+  for(int i=1;i<=14;i++){ fakeMs+=30; boost_smooth_cb(nullptr); printf(" %dms=%.2f",i*30,boostShownCb/100.0f); }
+  printf("\n");
+  // Ladedruckseite bei mehreren Werten (Farbverlauf ansehen)
+  { const float v[]={-0.40f,0.50f,1.20f,1.95f}; shiftActive=false; lv_obj_add_flag(warn_box,LV_OBJ_FLAG_HIDDEN); shift_blink_cb(nullptr);
+    for(int i=0;i<4;i++){ gBoostBar=v[i]; gRPM=2000; refresh_boost(); boostSnap=true; boost_smooth_cb(nullptr);
+      shift_blink_cb(nullptr); lv_screen_load(screens[PAGE_BOOST]); fakeMs+=1000; lv_refr_now(display);
+      char fn[64]; snprintf(fn,64,"out_boost_v%d.ppm",i); save(fn); } }
+  // Rundinstrument mit Zeiger (Tipp auf die Ladedruck-Zahl)
+  { boost_set_analog(true,false); const float v[]={-0.60f,0.80f,1.65f};
+    for(int i=0;i<3;i++){ gBoostBar=v[i]; refresh_boost(); boostSnap=true; boost_smooth_cb(nullptr);
+      lv_screen_load(screens[PAGE_BOOST]); fakeMs+=1000; lv_refr_now(display);
+      char fn[64]; snprintf(fn,64,"out_boost_ana%d.ppm",i); save(fn); }
+    printf("Seite boost_analog:\n"); total+=check(screens[PAGE_BOOST],"boost_analog");
+    boost_set_analog(false,false); }
   printf("Gesamt ausserhalb: %d\n",total);
   return total ? 1 : 0;
 }
