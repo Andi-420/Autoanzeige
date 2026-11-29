@@ -98,6 +98,13 @@ int main(){
     for(int i=0;i<4;i++){ gBoostBar=v[i]; gRPM=2000; refresh_boost(); boostSnap=true; boost_smooth_cb(nullptr);
       shift_blink_cb(nullptr); lv_screen_load(screens[PAGE_BOOST]); fakeMs+=1000; lv_refr_now(display);
       char fn[64]; snprintf(fn,64,"out_boost_v%d.ppm",i); save(fn); } }
+  // Rundinstrument mit Zeiger (Tipp auf die Ladedruck-Zahl)
+  { boost_set_analog(true,false); const float v[]={-0.60f,0.80f,1.65f};
+    for(int i=0;i<3;i++){ gBoostBar=v[i]; refresh_boost(); boostSnap=true; boost_smooth_cb(nullptr);
+      lv_screen_load(screens[PAGE_BOOST]); fakeMs+=1000; lv_refr_now(display);
+      char fn[64]; snprintf(fn,64,"out_boost_ana%d.ppm",i); save(fn); }
+    printf("Seite boost_analog:\n"); total+=check(screens[PAGE_BOOST],"boost_analog");
+    boost_set_analog(false,false); }
   printf("Gesamt ausserhalb: %d\n",total);
   return total ? 1 : 0;
 }

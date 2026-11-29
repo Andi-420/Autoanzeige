@@ -1521,8 +1521,12 @@ static void boost_rainbow_build(void) {
 }
 #endif
 
+static void ana_draw_needle(int cb);
+static bool boostAnalog = false;   // Rundinstrument statt Ring (Tipp auf die Zahl)
+
 static void boost_draw(void) {
   int cb = (int)lroundf(boostShownCb);
+  if (boostAnalog) { ana_draw_needle(boostTargetOk ? cb : -100); return; }
   uint32_t col = !boostTargetOk ? C_MUTED
                : cb > 100 ? C_RED
                : cb > 50  ? C_ORANGE
@@ -1582,59 +1586,197 @@ static void boost_smooth_cb(lv_timer_t *t) {
   boost_draw();
 }
 
+// ── Ladedruck als Rundinstrument (wie ein klassischer Zusatz-Ladedruckmesser) ──
+// Tipp auf die Ladedruck-Zahl schaltet um, Tipp aufs Instrument wieder zurueck.
+// Die Wahl wird gespeichert (NVS "boostAna"). Der Zeiger nutzt denselben
+// geglaetteten Wert wie Ring und Zahl.
+#define ANA_MIN       (-100)   // -1,0 bar
+#define ANA_MAX        200     // +2,0 bar
+#define ANA_SCALE_D    404     // Durchmesser der Skala (aussen an den Strichen)
+#define ANA_NEEDLE_R   176     // Zeigerlaenge ab Mitte
+#define ANA_TAIL_R      58     // Zeiger-Ende hinter der Mitte
+static lv_obj_t *boost_dig = nullptr, *boost_ana = nullptr, *ana_needle = nullptr;
+static lv_point_precise_t anaNeedlePts[2];
+static int anaDrawn = -10000;
+
+static lv_obj_t* make_layer(lv_obj_t *parent) {
+  lv_obj_t *o = lv_obj_create(parent);
+  lv_obj_remove_style_all(o);
+  lv_obj_set_size(o, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_pos(o, 0, 0);
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
+  return o;
+}
+
+static void ana_draw_needle(int cb) {
+  if (!ana_needle || cb == anaDrawn) return;
+  anaDrawn = cb;
+  float v = constrain((float)cb, (float)ANA_MIN, (float)ANA_MAX);
+  float ang = (135.0f + 270.0f * (v - ANA_MIN) / (float)(ANA_MAX - ANA_MIN)) * 0.0174533f;
+  const float c = 240.0f, ca = cosf(ang), sa = sinf(ang);
+  anaNeedlePts[0].x = c - ca * ANA_TAIL_R;   anaNeedlePts[0].y = c - sa * ANA_TAIL_R;
+  anaNeedlePts[1].x = c + ca * ANA_NEEDLE_R; anaNeedlePts[1].y = c + sa * ANA_NEEDLE_R;
+  lv_line_set_points(ana_needle, anaNeedlePts, 2);
+}
+
+static void boost_set_analog(bool on, bool save) {
+  boostAnalog = on;
+  if (on) { lv_obj_add_flag(boost_dig, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(boost_ana, LV_OBJ_FLAG_HIDDEN); }
+  else    { lv_obj_add_flag(boost_ana, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(boost_dig, LV_OBJ_FLAG_HIDDEN); }
+  anaDrawn = -10000; boostDrawnArc = boostDrawnTxt = -10000; boostDrawnCol = 0xFFFFFFFF;
+  if (save && prefs.getUChar("boostAna", 0) != (uint8_t)on) prefs.putUChar("boostAna", on);
+}
+
+// Nur ein echter Tipp schaltet um: kein Wischen (Finger kaum bewegt) und die Seite
+// ist noch die Ladedruckseite (eine Wischgeste wechselt sonst gleichzeitig die Seite).
+static void boost_tap_cb(lv_event_t *e) {
+  static lv_point_t down;
+  lv_event_code_t code = lv_event_get_code(e);
+  lv_indev_t *in = lv_indev_active();
+  if (!in) return;
+  if (code == LV_EVENT_PRESSED) { lv_indev_get_point(in, &down); return; }
+  if (code != LV_EVENT_CLICKED || curPage != PAGE_BOOST) return;
+  lv_point_t up; lv_indev_get_point(in, &up);
+  if (abs(up.x - down.x) > 30 || abs(up.y - down.y) > 30) return;
+  boost_set_analog(!boostAnalog, true);
+  boost_draw();
+}
+
+static void build_boost_analog(lv_obj_t *scr) {
+  boost_ana = make_layer(scr);
+  lv_obj_add_flag(boost_ana, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(boost_ana, boost_tap_cb, LV_EVENT_ALL, nullptr);
+
+  // Schwarzes Zifferblatt mit dunklem Rand
+  lv_obj_t *face = lv_obj_create(boost_ana);
+  lv_obj_remove_style_all(face);
+  lv_obj_set_size(face, 452, 452);
+  lv_obj_center(face);
+  lv_obj_set_style_radius(face, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(face, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_bg_opa(face, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_color(face, lv_color_hex(0x2A2A2A), 0);
+  lv_obj_set_style_border_width(face, 6, 0);
+  lv_obj_clear_flag(face, LV_OBJ_FLAG_CLICKABLE);
+
+  // Skala -1 .. +2 bar: alle 0,1 bar ein Strich, alle 0,5 bar ein langer mit Zahl
+  static const char *anaTxt[] = {"-1", "-0.5", "0", "0.5", "1", "1.5", "2", NULL};
+  lv_obj_t *sc = lv_scale_create(boost_ana);
+  lv_obj_set_size(sc, ANA_SCALE_D, ANA_SCALE_D);
+  lv_obj_center(sc);
+  lv_scale_set_mode(sc, LV_SCALE_MODE_ROUND_INNER);
+  lv_scale_set_range(sc, ANA_MIN, ANA_MAX);
+  lv_scale_set_angle_range(sc, 270);
+  lv_scale_set_rotation(sc, 135);
+  lv_scale_set_total_tick_count(sc, (ANA_MAX - ANA_MIN) / 10 + 1);
+  lv_scale_set_major_tick_every(sc, 5);
+  lv_scale_set_label_show(sc, true);
+  lv_scale_set_text_src(sc, anaTxt);
+  lv_obj_set_style_arc_width(sc, 0, LV_PART_MAIN);
+  lv_obj_set_style_line_width(sc, 0, LV_PART_MAIN);
+  lv_obj_set_style_length(sc, 28, LV_PART_INDICATOR);
+  lv_obj_set_style_line_width(sc, 7, LV_PART_INDICATOR);
+  lv_obj_set_style_line_color(sc, lv_color_hex(0xFFFFFF), LV_PART_INDICATOR);
+  lv_obj_set_style_length(sc, 16, LV_PART_ITEMS);
+  lv_obj_set_style_line_width(sc, 4, LV_PART_ITEMS);
+  lv_obj_set_style_line_color(sc, lv_color_hex(0xFFFFFF), LV_PART_ITEMS);
+  lv_obj_set_style_text_font(sc, &font_boost_40, LV_PART_INDICATOR);
+  lv_obj_set_style_text_color(sc, lv_color_hex(0xFFFFFF), LV_PART_INDICATOR);
+  lv_obj_set_style_pad_radial(sc, 34, LV_PART_INDICATOR);
+  lv_obj_clear_flag(sc, LV_OBJ_FLAG_CLICKABLE);
+
+  // "Bar" / "BOOST" unten
+  lv_obj_t *l1 = lv_label_create(boost_ana);
+  lv_label_set_text(l1, "Bar");
+  lv_obj_set_style_text_font(l1, &font_boost_24, 0);
+  lv_obj_set_style_text_color(l1, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_align(l1, LV_ALIGN_CENTER, 0, 118);
+  lv_obj_t *l2 = lv_label_create(boost_ana);
+  lv_label_set_text(l2, "BOOST");
+  lv_obj_set_style_text_font(l2, &font_boost_24, 0);
+  lv_obj_set_style_text_color(l2, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_style_text_letter_space(l2, 2, 0);
+  lv_obj_align(l2, LV_ALIGN_CENTER, 0, 148);
+
+  // Roter Zeiger mit kurzem Ende hinter der Mitte, darueber die schwarze Nabe
+  ana_needle = lv_line_create(boost_ana);
+  lv_obj_set_pos(ana_needle, 0, 0);
+  lv_obj_set_style_line_color(ana_needle, lv_color_hex(0xFF1E1E), 0);
+  lv_obj_set_style_line_width(ana_needle, 10, 0);
+  lv_obj_set_style_line_rounded(ana_needle, false, 0);
+  lv_obj_clear_flag(ana_needle, LV_OBJ_FLAG_CLICKABLE);
+  ana_draw_needle(ANA_MIN);
+
+  lv_obj_t *hub = lv_obj_create(boost_ana);
+  lv_obj_remove_style_all(hub);
+  lv_obj_set_size(hub, 64, 64);
+  lv_obj_center(hub);
+  lv_obj_set_style_radius(hub, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(hub, lv_color_hex(0x0A0A0A), 0);
+  lv_obj_set_style_bg_opa(hub, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_color(hub, lv_color_hex(0x262626), 0);
+  lv_obj_set_style_border_width(hub, 2, 0);
+  lv_obj_clear_flag(hub, LV_OBJ_FLAG_CLICKABLE);
+
+  lv_obj_add_flag(boost_ana, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void build_page_boost(void) {
   lv_obj_t *scr = make_screen();
   screens[PAGE_BOOST] = scr;
+  boost_dig = make_layer(scr);
+  lv_obj_t *dig = boost_dig;
 
   // Kein Titel: "BOOST" steht in der Mitte, dadurch sind Ringe und Schrift groesser.
   // Radien (px vom Mittelpunkt): Schaltblitz 223..235 | Ladedruck 182..212 | Oel 150..170
-  boost_arc = make_gauge(scr, BOOST_RING_D, BOOST_RING_W, BOOST_ARC_MIN, BOOST_ARC_MAX, C_PURPLE);
+  boost_arc = make_gauge(dig, BOOST_RING_D, BOOST_RING_W, BOOST_ARC_MIN, BOOST_ARC_MAX, C_PURPLE);
 #if BOOST_RAINBOW
   boost_rainbow_build();
 #endif
-  oil_arc   = make_gauge(scr, OIL_RING_D,   OIL_RING_W,   OIL_ARC_MIN,   OIL_ARC_MAX,   C_CYAN);
+  oil_arc   = make_gauge(dig, OIL_RING_D,   OIL_RING_W,   OIL_ARC_MIN,   OIL_ARC_MAX,   C_CYAN);
 
   // ── Mitte: BOOST + Wert + Einheit ─────────────────────────────
-  lv_obj_t *lb = lv_label_create(scr);
+  lv_obj_t *lb = lv_label_create(dig);
   lv_label_set_text(lb, "BOOST");
   lv_obj_set_style_text_font(lb, &font_boost_24, 0);
   lv_obj_set_style_text_color(lb, lv_color_hex(C_PURPLE), 0);
   lv_obj_set_style_text_letter_space(lb, 3, 0);
   lv_obj_align(lb, LV_ALIGN_CENTER, 0, BOOST_Y_TITLE);
 
-  lbl_boost_val = lv_label_create(scr);
+  lbl_boost_val = lv_label_create(dig);
   lv_label_set_text(lbl_boost_val, "-.--");
   lv_obj_set_style_text_font(lbl_boost_val, &font_boost_76, 0);
   lv_obj_set_style_text_color(lbl_boost_val, lv_color_hex(C_PURPLE), 0);
   lv_obj_align(lbl_boost_val, LV_ALIGN_CENTER, 0, BOOST_Y_VAL);
 
-  lv_obj_t *lu = lv_label_create(scr);
+  lv_obj_t *lu = lv_label_create(dig);
   lv_label_set_text(lu, "bar");
   lv_obj_set_style_text_font(lu, &lv_font_montserrat_16, 0);
   lv_obj_set_style_text_color(lu, lv_color_hex(C_MUTED), 0);
   lv_obj_align(lu, LV_ALIGN_CENTER, 0, BOOST_Y_UNIT);
 
   // ── Oel-Temperatur darunter ──────────────────────────────────
-  lbl_oil_val = lv_label_create(scr);
+  lbl_oil_val = lv_label_create(dig);
   lv_label_set_text(lbl_oil_val, "--");
   lv_obj_set_style_text_font(lbl_oil_val, &font_boost_40, 0);
   lv_obj_set_style_text_color(lbl_oil_val, lv_color_hex(C_CYAN), 0);
   lv_obj_align(lbl_oil_val, LV_ALIGN_CENTER, -SMALL_X, OIL_Y_VAL);
 
-  lv_obj_t *lu2 = lv_label_create(scr);
+  lv_obj_t *lu2 = lv_label_create(dig);
   lv_label_set_text(lu2, "OEL C");
   lv_obj_set_style_text_font(lu2, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(lu2, lv_color_hex(C_MUTED), 0);
   lv_obj_align(lu2, LV_ALIGN_CENTER, -SMALL_X, OIL_Y_UNIT);
 
   // ── Ansauglufttemperatur rechts daneben (gleiche Groesse wie Oel) ──
-  lbl_iat_val = lv_label_create(scr);
+  lbl_iat_val = lv_label_create(dig);
   lv_label_set_text(lbl_iat_val, "--");
   lv_obj_set_style_text_font(lbl_iat_val, &font_boost_40, 0);
   lv_obj_set_style_text_color(lbl_iat_val, lv_color_hex(C_CYAN), 0);
   lv_obj_align(lbl_iat_val, LV_ALIGN_CENTER, SMALL_X, OIL_Y_VAL);
 
-  lv_obj_t *lu3 = lv_label_create(scr);
+  lv_obj_t *lu3 = lv_label_create(dig);
   lv_label_set_text(lu3, "ANSAUG C");
   lv_obj_set_style_text_font(lu3, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(lu3, lv_color_hex(C_MUTED), 0);
@@ -1655,7 +1797,7 @@ static void build_page_boost(void) {
   lv_timer_create(shift_blink_cb, SHIFT_BLINK_MS, nullptr);
 
   // Max-Strich: quer ueber den Ladedruck-Ring, Lage setzt refresh_boost()
-  boost_max_line = lv_line_create(scr);
+  boost_max_line = lv_line_create(dig);
   lv_obj_set_pos(boost_max_line, 0, 0);
   lv_obj_set_style_line_color(boost_max_line, lv_color_hex(C_RED), 0);
   lv_obj_set_style_line_width(boost_max_line, 4, 0);
@@ -1666,7 +1808,7 @@ static void build_page_boost(void) {
   // Spitzenwert-Striche (Peak-Hold) aussen und innen am Ring, Lage setzt boost_peak_cb()
   lv_obj_t **pk[2] = {&boost_peak_out, &boost_peak_in};
   for (int i = 0; i < 2; i++) {
-    lv_obj_t *l = lv_line_create(scr);
+    lv_obj_t *l = lv_line_create(dig);
     lv_obj_set_pos(l, 0, 0);
     lv_obj_set_style_line_color(l, lv_color_hex(C_RED), 0);
     lv_obj_set_style_line_width(l, 4, 0);
@@ -1679,9 +1821,17 @@ static void build_page_boost(void) {
   lv_timer_create(boost_smooth_cb, BOOST_SMOOTH_TICK_MS, nullptr);
 
   // Knopf zur Oel-Suche (fuer Autos ohne Standard-PID 0x5C, z.B. VAG)
-  lv_obj_t *bs = make_button(scr, 130, 32, C_MUTED, "OEL-SUCHE", &lv_font_montserrat_12);
+  lv_obj_t *bs = make_button(dig, 130, 32, C_MUTED, "OEL-SUCHE", &lv_font_montserrat_12);
   lv_obj_align(bs, LV_ALIGN_CENTER, 0, 150);
   lv_obj_add_event_cb(bs, [](lv_event_t*e){ goto_page(PAGE_OILSCAN); }, LV_EVENT_CLICKED, nullptr);
+
+  // Tipp auf die Ladedruck-Zahl: Umschalten auf den Rundinstrument-Stil mit Zeiger
+  lv_obj_add_flag(lbl_boost_val, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_ext_click_area(lbl_boost_val, 25);
+  lv_obj_add_event_cb(lbl_boost_val, boost_tap_cb, LV_EVENT_ALL, nullptr);
+
+  build_boost_analog(scr);
+  boost_set_analog(prefs.getUChar("boostAna", 0) != 0, false);
 
   add_nav_dots(scr, PAGE_BOOST);
 }
