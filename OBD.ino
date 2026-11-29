@@ -1470,8 +1470,8 @@ static void boost_set_target(float bar, bool ok) {
                      : (float)BOOST_ARC_MIN;
 }
 
-// Test: Ladedruck-Ring als Regenbogen. 1 = Farbe laeuft stufenlos von blau (-0,6 bar)
-// ueber cyan, gruen, gelb, orange bis rot (+2,0 bar) entlang des Rings, die Zahl nimmt
+// Test: Ladedruck-Ring als Regenbogen. 1 = Farbe laeuft stufenlos von cyan (-0,6 bar)
+// ueber gruen, gelb, orange bis rot (+2,0 bar) entlang des Rings, die Zahl nimmt
 // die Farbe ihres Wertes an. 0 = bisherige Farbstufen (cyan/lila/orange/rot).
 #define BOOST_RAINBOW 1
 
@@ -1479,11 +1479,12 @@ static void boost_set_target(float bar, bool ok) {
 static lv_image_dsc_t boostRainbowImg;
 static bool boostRainbowOk = false;
 
-// Farbton zum Wert (Centibar): 240 = blau ... 0 = rot
+// Farbton zum Wert (Centibar): BOOST_HUE_START (180 = cyan) ... 0 = rot
+#define BOOST_HUE_START 180.0f
 static uint32_t boost_rainbow_hex(float cb) {
   float t = (cb - BOOST_ARC_MIN) / (float)(BOOST_ARC_MAX - BOOST_ARC_MIN);
   t = constrain(t, 0.0f, 1.0f);
-  lv_color_t c = lv_color_hsv_to_rgb((uint16_t)lroundf(240.0f * (1.0f - t)), 100, 100);
+  lv_color_t c = lv_color_hsv_to_rgb((uint16_t)lroundf(BOOST_HUE_START * (1.0f - t)), 100, 100);
   return ((uint32_t)c.red << 16) | ((uint32_t)c.green << 8) | c.blue;
 }
 
