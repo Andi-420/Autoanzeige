@@ -1,6 +1,6 @@
 # OBD-Tool für den Laptop
 
-Kleines Windows-Programm (Python), das über den ELM327 am Seriell-USB-Wandler
+Kleines Programm (Python) für **Windows und Linux (Ubuntu)**, das über den ELM327 am Seriell-USB-Wandler
 Fehlercodes und Live-Werte liest. Es nutzt dieselben Abfragen wie die Anzeige im
 Auto (`OBD.ino`), also auch die Öltemperatur des Fabia 3 (`22 11BD` am Motorsteuergerät).
 
@@ -25,20 +25,75 @@ Auto (`OBD.ino`), also auch die Öltemperatur des Fabia 3 (`22 11BD` am Motorste
 
 Alternativ in der Eingabeaufforderung: `py -m pip install pyserial` und `py obd_tool.py`.
 
+## Installation (Linux / Ubuntu)
+
+Getestet mit Ubuntu 24.04, geht genauso unter Ubuntu 22.04, Linux Mint und Debian.
+Python ist bei Ubuntu schon dabei, es fehlen nur zwei Pakete und ein Zugriffsrecht.
+Das erledigt `start.sh` beim ersten Start, wenn man es lässt.
+
+1. Den Ordner `laptop-tool` aus dem Repo irgendwohin kopieren, z. B. nach `~/OBD-Tool`.
+2. Terminal öffnen (Strg+Alt+T) und starten:
+   ```
+   cd ~/OBD-Tool
+   chmod +x start.sh
+   ./start.sh
+   ```
+   Beim ersten Start fragt das Skript zweimal nach (einfach Enter drücken, dann das eigene Passwort):
+   - fehlende Pakete installieren: `sudo apt install python3-tk python3-serial`
+     (`python3-tk` ist die Fensteroberfläche, `python3-serial` der Zugriff auf den Adapter),
+   - deinen Benutzer in die Gruppe **`dialout`** aufnehmen: `sudo usermod -aG dialout $USER`.
+     Ohne die darf ein normaler Benutzer nicht auf `/dev/ttyUSB0` zugreifen.
+     **Danach einmal ab- und wieder anmelden** (oder neu starten), sonst wirkt es noch nicht.
+3. Wer lieber ein Symbol im Anwendungsmenü möchte: einmal `./start.sh --desktop` ausführen.
+   Danach findet man „OBD-Tool“ über „Anwendungen anzeigen“ und kann es auch ans Dock anheften.
+
+Alles von Hand statt mit dem Skript:
+```
+sudo apt install python3-tk python3-serial
+sudo usermod -aG dialout $USER      # danach ab- und wieder anmelden
+python3 obd_tool.py
+```
+`pip install pyserial` geht unter Ubuntu ab 23.04 nicht mehr ohne Weiteres („externally-managed-environment“),
+deshalb das apt-Paket `python3-serial` nehmen.
+
 ## Benutzung
 
 1. ELM327 ans Auto stecken (er bekommt seinen Strom aus dem OBD-Stecker), Seriell-USB-Wandler an den Laptop.
 2. **Zündung an** (für Live-Werte Motor an).
-3. Oben bei **Anschluss** den COM-Port des Wandlers wählen. Welcher es ist, steht im
-   Geräte-Manager unter „Anschlüsse (COM & LPT)“. Nach dem Einstecken **↻** drücken.
+3. Oben bei **Anschluss** den Anschluss des Wandlers wählen. Nach dem Einstecken **↻** drücken.
+   - **Windows:** ein COM-Port. Welcher es ist, steht im Geräte-Manager unter „Anschlüsse (COM & LPT)“.
+   - **Linux:** meist `/dev/ttyUSB0` (Wandler mit FTDI-, CH340- oder PL2303-Chip) oder `/dev/ttyACM0`.
+     Die USB-Adapter stehen in der Liste oben. Welches Gerät beim Einstecken dazukommt, zeigt
+     `ls /dev/ttyUSB* /dev/ttyACM*` im Terminal. Bluetooth-Adapter siehe unten.
 4. **Baud: Auto** probiert 38400, 9600, 115200, 57600 und 230400 durch.
    Die Anzeige im Auto nutzt 38400; wenn du die Rate kennst, geht das Verbinden mit fester Rate schneller.
 5. **Verbinden.** Unten rechts stehen dann Adapter, Protokoll (beim Fabia: ISO 15765-4 CAN 11 Bit, 500 kbit/s) und Spannung.
 
-Port und Baudrate merkt sich das Programm für den nächsten Start (`%USERPROFILE%\.obd_tool.json`).
+Port und Baudrate merkt sich das Programm für den nächsten Start (Windows: `%USERPROFILE%\.obd_tool.json`,
+Linux: `~/.obd_tool.json`).
 
 **Ohne Auto ausprobieren:** als Anschluss **„Demo (ohne Auto)“** wählen. Dann antwortet ein
 simulierter ELM327 mit einem Motor, der Leerlauf, Beschleunigen und Ausrollen im Wechsel fährt, und ein paar Fehlercodes.
+
+### Bluetooth-ELM327 unter Linux
+
+Andi nutzt den ELM327 am USB-Wandler, dafür ist hier nichts nötig. Für einen **Bluetooth-ELM327**
+(die üblichen kleinen Stecker, PIN meist `1234` oder `0000`) braucht Linux einen seriellen Anschluss
+`/dev/rfcomm0`, den man einmal anlegt:
+
+1. Adapter ans Auto, Zündung an. In den Ubuntu-Einstellungen unter **Bluetooth** den Adapter
+   (heißt meist „OBDII“ oder „V-LINK“) koppeln, PIN eingeben.
+2. Seine Adresse herausfinden: `bluetoothctl devices` zeigt z. B. `Device 00:1D:A5:68:98:8B OBDII`.
+3. Anschluss anlegen (nach jedem Neustart erneut nötig):
+   ```
+   sudo rfcomm bind 0 00:1D:A5:68:98:8B
+   ```
+   `rfcomm` gehört zum Paket `bluez`, das bei Ubuntu schon installiert ist. Auf `/dev/rfcomm0`
+   darf das Programm danach wie bei USB über die Gruppe `dialout` zugreifen.
+4. Im Programm **↻** drücken und `/dev/rfcomm0 – Bluetooth (rfcomm)` wählen. Baud: Auto.
+
+Adapter, die nur „Bluetooth Low Energy“ können (die für iPhones, z. B. „Vgate iCar Pro BLE“),
+erscheinen nicht als serieller Anschluss und gehen mit diesem Programm nicht.
 
 ### Fehlercodes löschen
 
@@ -92,9 +147,13 @@ Abfragezyklus (am Auto einige pro Sekunde), mit Uhrzeit und Sekunden seit dem St
 |---|---|
 | Kein COM-Port in der Liste | Wandler nicht erkannt. Im Geräte-Manager nachsehen: Steht er mit gelbem Ausrufezeichen da, fehlt der Treiber oder er ist gesperrt (siehe nächste Zeile) |
 | Geräte-Manager zeigt **Code 10** oder „PL2303HXA PHASED OUT SINCE 2012“ | Häufigster Grund, warum ein altes OBD-Programm plötzlich nicht mehr läuft: Windows Update hat für einen nachgebauten **Prolific-PL2303**-Chip einen neuen Treiber installiert, der ihn ablehnt. Abhilfe: im Geräte-Manager einen älteren Prolific-Treiber auswählen („Treiber aktualisieren → Auf meinem Computer suchen → Aus einer Liste auswählen“), oder einen Wandler mit FTDI- oder CH340-Chip nehmen (ca. 10 €) |
-| „COMx ist belegt“ | Ein anderes Programm (altes OBD-Programm, Arduino IDE, serieller Monitor) hat den Port offen. Schließen und neu verbinden |
+| „COMx ist belegt“ / „/dev/ttyUSB0 ist belegt“ | Ein anderes Programm (altes OBD-Programm, Arduino IDE, serieller Monitor) hat den Port offen. Schließen und neu verbinden |
 | „Auf COMx antwortet kein ELM327“ | Falscher Port, Adapter nicht am Auto (kein Strom), oder eine ungewöhnliche Baudrate |
 | Verbunden, aber „Auto antwortet nicht“ | Zündung aus. Sobald das Auto antwortet, wird das Protokoll automatisch erkannt |
+| **Linux:** „Keine Berechtigung für /dev/ttyUSB0“ | Benutzer nicht in der Gruppe `dialout`: `sudo usermod -aG dialout $USER`, dann ab- und wieder anmelden. Prüfen mit `groups`, da muss `dialout` stehen |
+| **Linux:** Wandler steckt, aber kein `/dev/ttyUSB0` (häufig bei **CH340**-Wandlern unter Ubuntu 22.04 und neuer) | Der Braillezeilen-Dienst `brltty` hält den Chip für eine Braillezeile und schnappt ihn sich. Zu sehen mit `sudo dmesg \| tail`: „brltty … interface claimed“. Abhilfe, wenn keine Braillezeile genutzt wird: `sudo apt remove brltty`, Wandler neu einstecken |
+| **Linux:** erstes Verbinden nach dem Einstecken klappt nicht, beim zweiten Mal schon | Der `ModemManager` probiert neue Anschlüsse ein paar Sekunden lang als Modem aus. Kurz warten oder, wenn kein UMTS-Stick genutzt wird: `sudo systemctl disable --now ModemManager` |
+| **Linux:** Fenster öffnet sich nicht, „No module named tkinter“ | `sudo apt install python3-tk` |
 | Ein Wert bleibt bei „–“ | Das Auto liefert ihn nicht über OBD. Er wird dann nur noch alle 30 s erneut versucht. Im Reiter **Fahrzeug** steht, welche Werte das Auto kennt |
 
 Im Reiter **Terminal** steht die komplette Kommunikation mit dem Adapter. Mit **Speichern …**
@@ -128,9 +187,10 @@ Motorsteuergerät, Fehlercodes per `ATSH7DF` als Rundruf an alle. Formeln:
 | Datei | Inhalt |
 |---|---|
 | `obd_tool.py` | Fenster (Tkinter) und Hintergrund-Thread für die Kommunikation |
-| `elm327.py` | COM-Port, Baudratensuche, ELM327-Befehle, Fehlercodes, Fahrzeugdaten |
+| `elm327.py` | serieller Anschluss (COM-Port bzw. /dev/tty…), Baudratensuche, ELM327-Befehle, Fehlercodes, Fahrzeugdaten |
 | `live.py` | Live-Werte mit Abfrageintervallen und Formeln |
 | `obd_decode.py` | Auswertung der Antworten (auch Multi-Frame), Fehlercode- und PID-Texte |
 | `simulator.py` | Simulierter ELM327 für Demo-Modus und Tests |
-| `tests/test_obd.py` | Tests ohne Auto: `py -m unittest discover tests` |
-| `start.bat` | Startet das Programm und installiert beim ersten Mal `pyserial` |
+| `tests/test_obd.py` | Tests ohne Auto: `py -m unittest discover tests` (Linux: `python3 -m unittest discover tests`) |
+| `start.bat` | Windows: startet das Programm und installiert beim ersten Mal `pyserial` |
+| `start.sh` | Linux: prüft Pakete und `dialout`-Gruppe, startet das Programm; `--desktop` legt einen Menüeintrag an |

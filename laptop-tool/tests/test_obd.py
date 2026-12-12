@@ -1,6 +1,7 @@
 """Tests ohne Auto und ohne Adapter.
 
 Aufruf im Ordner laptop-tool:  py -m unittest discover tests
+(Linux: python3 -m unittest discover tests)
 """
 
 import os
@@ -10,6 +11,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import obd_decode as dec                 # noqa: E402
+import elm327                            # noqa: E402
 from elm327 import ELM327, ElmError      # noqa: E402
 from live import LiveReader              # noqa: E402
 from simulator import VIN, SimulatedELM  # noqa: E402
@@ -285,6 +287,97 @@ class SimulatorTest(unittest.TestCase):
             it.due = 0
         with self.assertRaises(ElmError):
             lr.cycle()          # nach 3 Befehlen ohne Antwort: Fehlermeldung
+
+
+class PortTest(unittest.TestCase):
+    """Anschlüsse und Fehlermeldungen unter Windows und Linux."""
+
+    def setUp(self):
+        self._win = elm327.IS_WINDOWS
+
+    def tearDown(self):
+        elm327.IS_WINDOWS = self._win
+
+    def test_linux_usb_and_bluetooth_first(self):
+        class P:
+            def __init__(self, device, description):
+                self.device, self.description = device, description
+
+        class LP:
+            @staticmethod
+            def comports():
+                return [P("/dev/ttyS4", "n/a"), P("/dev/rfcomm0", "n/a"),
+                        P("/dev/ttyUSB0", "USB-Serial Controller D"), P("/dev/ttyACM0", "ELM")]
+
+        old = elm327.list_ports
+        elm327.list_ports = LP
+        try:
+            ports = elm327.list_serial_ports()
+        finally:
+            elm327.list_ports = old
+        self.assertEqual([d for d, _ in ports],
+                         ["/dev/ttyUSB0", "/dev/ttyACM0", "/dev/rfcomm0", "/dev/ttyS4"])
+        self.assertEqual(ports[2][1], "Bluetooth (rfcomm)")
+
+    def test_linux_messages(self):
+        elm327.IS_WINDOWS = False
+        e = elm327._open_error("/dev/ttyUSB0", Exception(
+            "[Errno 13] could not open port /dev/ttyUSB0: [Errno 13] Permission denied: '/dev/ttyUSB0'"))
+        self.assertIn("dialout", str(e))
+        e = elm327._open_error("/dev/ttyUSB0", Exception(
+            "[Errno 2] could not open port /dev/ttyUSB0: [Errno 2] No such file or directory"))
+        self.assertIn("gibt es nicht", str(e))
+        e = elm327._open_error("/dev/ttyUSB0", Exception(
+            "Could not exclusively lock port /dev/ttyUSB0: [Errno 11] Resource temporarily unavailable"))
+        self.assertIn("belegt", str(e))
+        self.assertIn("apt install python3-serial", elm327.pyserial_hint())
+
+    def test_windows_messages(self):
+        elm327.IS_WINDOWS = True
+        e = elm327._open_error("COM3", Exception("could not open port 'COM3': PermissionError(13, "
+                                                 "'Zugriff verweigert', None, 5)"))
+        self.assertIn("belegt", str(e))
+        self.assertIn("start.bat", elm327.pyserial_hint())
+
+    @unittest.skipUnless(os.name == "posix" and elm327.serial is not None, "nur Linux mit pyserial")
+    def test_real_serial_path_with_pty(self):
+        """Echter pyserial-Weg über ein virtuelles Kabel (pty) mit dem Simulator am anderen Ende."""
+        import pty
+        import threading
+        master, slave = pty.openpty()
+        sim = SimulatedELM()
+        stop = threading.Event()
+
+        def serve():
+            buf = b""
+            while not stop.is_set():
+                try:
+                    data = os.read(master, 256)
+                except OSError:
+                    return
+                buf += data
+                while b"\r" in buf:
+                    line, buf = buf.split(b"\r", 1)
+                    sim.write(line + b"\r")
+                    out = b""
+                    while sim.in_waiting:
+                        out += sim.read(sim.in_waiting)
+                    os.write(master, out)
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        path = os.ttyname(slave)
+        try:
+            elm = elm327.open_adapter(path, baud="38400")
+            self.assertEqual(elm.baud, 38400)
+            with self.assertRaises(ElmError) as cm:      # zweites Öffnen: Port ist gesperrt
+                elm327.open_adapter(path, baud="38400")
+            self.assertIn("belegt", str(cm.exception))
+            elm.close()
+        finally:
+            stop.set()
+            os.close(slave)
+            os.close(master)
 
 
 if __name__ == "__main__":

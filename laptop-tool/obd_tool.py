@@ -2,7 +2,8 @@
 """OBD-Tool für den Laptop: Fehlercodes und Live-Werte über einen ELM327.
 
 Start unter Windows: start.bat doppelklicken (oder: py obd_tool.py)
-Ohne Auto ausprobieren: Anschluss "Demo (ohne Auto)" wählen, oder py obd_tool.py --demo
+Start unter Linux/Ubuntu: ./start.sh (oder: python3 obd_tool.py)
+Ohne Auto ausprobieren: Anschluss "Demo (ohne Auto)" wählen, oder Start mit --demo
 """
 
 import csv
@@ -311,6 +312,11 @@ class App:
         root.minsize(820, 560)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
+        if sys.platform.startswith("linux"):
+            try:                    # das Linux-Standardaussehen von Tk wirkt sehr altmodisch
+                ttk.Style(root).theme_use("clam")
+            except tk.TclError:
+                pass
         base = tkfont.nametofont("TkDefaultFont").actual("family")
         self.f_small = tkfont.Font(family=base, size=9)
         self.f_title = tkfont.Font(family=base, size=10, weight="bold")
@@ -695,9 +701,13 @@ class App:
                 break
         else:
             self.port_var.set(values[0])
-        if not ports:
+        if not ports and sys.platform == "win32":
             self._status("Kein COM-Port gefunden. USB-Wandler eingesteckt? Treiber im "
                          "Geräte-Manager prüfen (siehe README). Der Demo-Modus geht trotzdem.")
+        elif not ports:
+            self._status("Kein Anschluss gefunden (/dev/ttyUSB*, /dev/ttyACM*, /dev/rfcomm*). "
+                         "USB-Wandler eingesteckt? Bluetooth mit rfcomm verbunden? Siehe README. "
+                         "Der Demo-Modus geht trotzdem.")
 
     def toggle_connect(self):
         if self.connected:
