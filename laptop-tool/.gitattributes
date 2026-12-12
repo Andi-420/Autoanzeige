@@ -1,1 +1,3 @@
+# start.sh muss LF behalten, auch wenn das Repo unter Windows ausgecheckt wird
+*.sh text eol=lf
 *.bat text eol=crlf

@@ -1,4 +1,5 @@
-"""Kommunikation mit dem ELM327 über einen (virtuellen) COM-Port.
+"""Kommunikation mit dem ELM327 über einen seriellen Anschluss
+(Windows: COM3 usw., Linux: /dev/ttyUSB0, /dev/ttyACM0 oder /dev/rfcomm0 für Bluetooth).
 
 Ablauf wie im ESP32-Sketch:
   ATZ, ATE0, ATL0, ATS0, ATH0, ATSP0, ATAT1, dann 0100 (löst die automatische
@@ -7,7 +8,9 @@ Ablauf wie im ESP32-Sketch:
   Öltemperatur über Mode 22), Fehlercodes per ATSH7DF an alle Steuergeräte.
 """
 
+import os
 import re
+import sys
 import time
 
 import obd_decode as dec
@@ -25,25 +28,59 @@ BAUDRATES = (38400, 9600, 115200, 57600, 230400)
 ECU_ERRORS = ("NODATA", "UNABLE", "ERROR", "STOPPED", "?", "BUFFERFULL", "BUSBUSY")
 
 
+IS_WINDOWS = sys.platform == "win32"
+
+
 class ElmError(Exception):
     """Fehler mit verständlicher Meldung für die Oberfläche."""
 
 
+def pyserial_hint():
+    """Wie man pyserial auf diesem System nachinstalliert."""
+    if IS_WINDOWS:
+        return "Bitte start.bat benutzen oder 'py -m pip install pyserial' ausführen."
+    return ("Bitte ./start.sh benutzen oder 'sudo apt install python3-serial' ausführen.")
+
+
+def _port_rank(device):
+    """Linux: echte Adapter (USB, Bluetooth) vor den eingebauten /dev/ttyS*."""
+    name = os.path.basename(device)
+    for i, pre in enumerate(("ttyUSB", "ttyACM", "rfcomm")):
+        if name.startswith(pre):
+            return i
+    return 9
+
+
+def _port_desc(device, desc):
+    if os.path.basename(device).startswith("rfcomm") and (not desc or desc == "n/a"):
+        return "Bluetooth (rfcomm)"
+    return desc or ""
+
+
 def list_serial_ports():
-    """[(Gerät, Beschreibung)], z.B. [('COM3', 'Prolific USB-to-Serial Comm Port (COM3)')]"""
+    """[(Gerät, Beschreibung)], z.B. [('COM3', 'Prolific USB-to-Serial Comm Port (COM3)')]
+    oder [('/dev/ttyUSB0', 'USB-Serial Controller D')]"""
     if list_ports is None:
         return []
-    ports = sorted(list_ports.comports(), key=lambda p: (len(p.device), p.device))
-    return [(p.device, p.description or "") for p in ports]
+    ports = sorted(list_ports.comports(),
+                   key=lambda p: (_port_rank(p.device), len(p.device), p.device))
+    return [(p.device, _port_desc(p.device, p.description)) for p in ports]
 
 
 def _open_error(port, exc):
     text = str(exc)
-    if "PermissionError" in text or "Zugriff verweigert" in text or "Access is denied" in text:
+    low = text.lower()
+    if not IS_WINDOWS and ("permission denied" in low or "errno 13" in low):
+        return ElmError("Keine Berechtigung für %s. Unter Linux muss dein Benutzer in der Gruppe "
+                        "'dialout' sein: im Terminal 'sudo usermod -aG dialout $USER' eingeben, "
+                        "dann ab- und wieder anmelden (oder ./start.sh fragt das beim Start)." % port)
+    if ("PermissionError" in text or "Zugriff verweigert" in text or "Access is denied" in text
+            or "exclusively lock" in low or "resource busy" in low or "errno 16" in low):
         return ElmError("%s ist belegt. Läuft noch ein anderes OBD-Programm? "
                         "Das bitte schließen und nochmal verbinden." % port)
-    if "FileNotFoundError" in text or "could not open port" in text:
-        return ElmError("%s gibt es nicht (mehr). Ist der USB-Wandler eingesteckt? "
+    if ("FileNotFoundError" in text or "could not open port" in text
+            or "no such file" in low or "errno 2]" in low):
+        return ElmError("%s gibt es nicht (mehr). Ist der Adapter eingesteckt bzw. verbunden? "
                         "Liste mit ↻ aktualisieren." % port)
     return ElmError("%s lässt sich nicht öffnen: %s" % (port, text))
 
@@ -67,16 +104,18 @@ def _probe(ser):
 
 
 def open_adapter(port, baud="auto", log=None, progress=None):
-    """COM-Port öffnen und Baudrate suchen. Liefert ein ELM327-Objekt (noch nicht initialisiert)."""
+    """Anschluss öffnen und Baudrate suchen. Liefert ein ELM327-Objekt (noch nicht initialisiert)."""
     if serial is None:
-        raise ElmError("pyserial ist nicht installiert. Bitte start.bat benutzen "
-                       "oder 'py -m pip install pyserial' ausführen.")
+        raise ElmError("pyserial ist nicht installiert. " + pyserial_hint())
     bauds = BAUDRATES if str(baud).lower() == "auto" else (int(baud),)
     for b in bauds:
         if progress:
             progress("Prüfe %s mit %d Baud ..." % (port, b))
         try:
-            ser = serial.Serial(port, b, timeout=0.05, write_timeout=2)
+            # Linux: Port sperren, damit zwei Programme nicht gleichzeitig darauf zugreifen
+            # (unter Windows ist ein COM-Port ohnehin exklusiv)
+            extra = {} if IS_WINDOWS else {"exclusive": True}
+            ser = serial.Serial(port, b, timeout=0.05, write_timeout=2, **extra)
         except (serial.SerialException, OSError, ValueError) as e:
             raise _open_error(port, e)
         if _probe(ser):
