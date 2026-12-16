@@ -1470,9 +1470,10 @@ static void boost_set_target(float bar, bool ok) {
                      : (float)BOOST_ARC_MIN;
 }
 
-// Test: Ladedruck-Ring als Regenbogen. 1 = Farbe laeuft stufenlos von cyan (-0,6 bar)
-// ueber gruen, gelb, orange bis rot (+2,0 bar) entlang des Rings, die Zahl nimmt
-// die Farbe ihres Wertes an. 0 = bisherige Farbstufen (cyan/lila/orange/rot).
+// Ladedruck-Farbe stufenlos von cyan (-0,6 bar) ueber gruen, gelb, orange bis rot (+2,0 bar):
+//   1 = der ganze Ring und die Zahl haben die Farbe des aktuellen Ladedrucks
+//   2 = Regenbogen-Verlauf entlang des Rings (Test vom 29.11.), Zahl in der Farbe ihres Wertes
+//   0 = bisherige Farbstufen (cyan/lila/orange/rot)
 #define BOOST_RAINBOW 1
 
 #if BOOST_RAINBOW
@@ -1491,6 +1492,10 @@ static uint32_t boost_rainbow_hex(float cb) {
 // Einmal beim Aufbau: Bild mit dem Farbverlauf rund um den Ring (RGB565 im PSRAM).
 // LVGL zeichnet damit nur den gefuellten Teil des Rings, also wie eine Maske.
 static void boost_rainbow_build(void) {
+#if BOOST_RAINBOW == 1
+  boostRainbowOk = true;                   // einfarbig: kein Bild noetig
+  return;
+#endif
   const int d = BOOST_RING_D;
   uint16_t *px = (uint16_t*)heap_caps_malloc((size_t)d * d * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!px) return;                         // kein Speicher: einfach alte Farbstufen
@@ -1551,7 +1556,7 @@ static void boost_draw(void) {
     lv_obj_set_style_text_color(lbl_boost_val, lv_color_hex(col), 0);
 #if BOOST_RAINBOW
     // Regenbogen nur mit Wert; bei N/A der graue Punkt wie bisher
-    if (boostRainbowOk)
+    if (boostRainbowOk && BOOST_RAINBOW == 2)
       lv_obj_set_style_arc_image_src(boost_arc, boostTargetOk ? &boostRainbowImg : NULL, LV_PART_INDICATOR);
 #endif
   }
