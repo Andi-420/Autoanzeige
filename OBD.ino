@@ -1601,6 +1601,11 @@ static void boost_smooth_cb(lv_timer_t *t) {
 #define ANA_NEEDLE_R   176     // Zeigerlaenge ab Mitte
 #define ANA_TAIL_R      58     // Zeiger-Ende hinter der Mitte
 static lv_obj_t *boost_dig = nullptr, *boost_ana = nullptr, *ana_needle = nullptr;
+// Kontrollleuchte "COLD" im Rundinstrument: leuchtet dunkel-tuerkis, solange das Oel
+// noch kalt ist (unter OIL_COLD_C). Ohne Oelwert (N/A) bleibt sie aus.
+#define OIL_COLD_C    50
+#define C_COLD_LAMP   0x00808C   // dunkles Tuerkisblau
+static lv_obj_t *ana_cold = nullptr;
 static lv_point_precise_t anaNeedlePts[2];
 static int anaDrawn = -10000;
 
@@ -1703,6 +1708,26 @@ static void build_boost_analog(lv_obj_t *scr) {
   lv_obj_set_style_text_color(l2, lv_color_hex(0xFFFFFF), 0);
   lv_obj_set_style_text_letter_space(l2, 2, 0);
   lv_obj_align(l2, LV_ALIGN_CENTER, 0, 148);
+
+  // Kontrollleuchte wie im Armaturenbrett, unter der Nabe (der Zeiger liegt darueber)
+  ana_cold = lv_obj_create(boost_ana);
+  lv_obj_remove_style_all(ana_cold);
+  lv_obj_set_size(ana_cold, 78, 28);
+  lv_obj_align(ana_cold, LV_ALIGN_CENTER, 0, 70);
+  lv_obj_set_style_radius(ana_cold, 6, 0);
+  lv_obj_set_style_bg_color(ana_cold, lv_color_hex(C_COLD_LAMP), 0);
+  lv_obj_set_style_bg_opa(ana_cold, LV_OPA_COVER, 0);
+  lv_obj_set_style_shadow_color(ana_cold, lv_color_hex(C_COLD_LAMP), 0);
+  lv_obj_set_style_shadow_width(ana_cold, 18, 0);
+  lv_obj_set_style_shadow_opa(ana_cold, LV_OPA_70, 0);
+  lv_obj_clear_flag(ana_cold, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_t *lc = lv_label_create(ana_cold);
+  lv_label_set_text(lc, "COLD");
+  lv_obj_set_style_text_font(lc, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(lc, lv_color_hex(0xCFFBFF), 0);
+  lv_obj_set_style_text_letter_space(lc, 2, 0);
+  lv_obj_center(lc);
+  lv_obj_add_flag(ana_cold, LV_OBJ_FLAG_HIDDEN);
 
   // Roter Zeiger mit kurzem Ende hinter der Mitte, darueber die schwarze Nabe
   ana_needle = lv_line_create(boost_ana);
@@ -1886,6 +1911,15 @@ static void refresh_boost(void) {
   lv_arc_set_value(oil_arc, oilArcVal);
 
   uint32_t oilCol = oil_temp_color(oil, oilOk);
+
+  // Kontrollleuchte "COLD" im Rundinstrument
+  if (ana_cold) {
+    bool cold = ecuOk && oilOk && oil < OIL_COLD_C;
+    if (cold == lv_obj_has_flag(ana_cold, LV_OBJ_FLAG_HIDDEN)) {
+      if (cold) lv_obj_remove_flag(ana_cold, LV_OBJ_FLAG_HIDDEN);
+      else      lv_obj_add_flag(ana_cold, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
   lv_obj_set_style_arc_color(oil_arc, lv_color_hex(oilCol), LV_PART_INDICATOR);
   lv_obj_set_style_text_color(lbl_oil_val, lv_color_hex(oilCol), 0);
 
