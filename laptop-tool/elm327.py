@@ -57,13 +57,31 @@ def _port_desc(device, desc):
     return desc or ""
 
 
-def list_serial_ports():
+def is_active_port(device, hwid):
+    """Steckt hinter dem Anschluss wirklich etwas?
+
+    Linux legt immer /dev/ttyS0 ... /dev/ttyS31 an, auch ohne Hardware. Neuere Kernel
+    (ab 6.x) melden sie so, dass pyserial sie nicht mehr selbst ausfiltert; dann stehen
+    32 leere Anschlüsse in der Liste. Die haben keine Hardware-Kennung (hwid 'n/a').
+    USB-Wandler (USB VID:PID=...), echte eingebaute Schnittstellen (PNP0501 ...) und
+    Bluetooth-rfcomm bleiben drin. Unter Windows gibt es nur vorhandene COM-Ports.
+    """
+    if IS_WINDOWS:
+        return True
+    if os.path.basename(device).startswith("rfcomm"):
+        return True
+    return bool(hwid) and hwid != "n/a"
+
+
+def list_serial_ports(show_all=False):
     """[(Gerät, Beschreibung)], z.B. [('COM3', 'Prolific USB-to-Serial Comm Port (COM3)')]
-    oder [('/dev/ttyUSB0', 'USB-Serial Controller D')]"""
+    oder [('/dev/ttyUSB0', 'USB-Serial Controller D')].
+    show_all=False: nur Anschlüsse, hinter denen ein Gerät steckt (siehe is_active_port)."""
     if list_ports is None:
         return []
-    ports = sorted(list_ports.comports(),
-                   key=lambda p: (_port_rank(p.device), len(p.device), p.device))
+    ports = [p for p in list_ports.comports()
+             if show_all or is_active_port(p.device, getattr(p, "hwid", ""))]
+    ports.sort(key=lambda p: (_port_rank(p.device), len(p.device), p.device))
     return [(p.device, _port_desc(p.device, p.description)) for p in ports]
 
 
