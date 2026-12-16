@@ -594,7 +594,7 @@ static void add_nav_dots(lv_obj_t *scr, int active) {
 #define MAIN_LAYOUT 0
 #endif
 struct Tile {
-  lv_obj_t *cont, *arc_val, *lbl_val, *lbl_unit;
+  lv_obj_t *cont, *frame, *arc_val, *lbl_val, *lbl_unit;
   int val_min, val_max;
 };
 static Tile tiles[4];
@@ -604,13 +604,16 @@ struct MainStyle {
   uint32_t bg, fill, border, track, title, unit;
   int fill_opa, border_w, radius, arc_d, arc_w, title_font, big_val;
 };
-static const MainStyle MS[4] = {
+static const MainStyle MS[6] = {
   //  bg        fill      border    track     title     unit     opa  bw rad arc w  tf big
   { 0x0A0A12, 0x12121E, 0x222233, 0x1C1C2C, 0x555577, 0x555577, 255, 1, 16, 126,10, 12, 0 },
   { 0x000000, 0x000000, 0x000000, 0x262636, 0xC8C8DC, 0x8C8CA8,   0, 0,  0, 150,13, 14, 1 },
   { 0x000000, 0x16161F, 0x44445E, 0x2A2A3C, 0xE8E8F4, 0x9A9AB8, 255, 2, 20, 138,11, 14, 1 },
   { 0x000000, 0x0B0B11, 0x00E676, 0x24243A, 0xE8E8F4, 0x9A9AB8, 255, 2, 20, 138,11, 14, 1 },
+  { 0x000000, 0x000000, 0x00E676, 0x262636, 0xE8E8F4, 0x9A9AB8, 255, 2, 26, 142,13, 14, 1 },  // A+C: Rahmen
+  { 0x000000, 0x000000, 0x000000, 0x262636, 0xE8E8F4, 0x9A9AB8,   0, 0,  0, 128,12, 12, 1 },  // A+C: Kreis
 };
+#define LAYOUT_A (MAIN_LAYOUT == 1 || MAIN_LAYOUT >= 4)
 static const MainStyle &ms = MS[MAIN_LAYOUT];
 
 static void create_tile_main(lv_obj_t *scr, int idx,
@@ -638,7 +641,20 @@ static void create_tile_main(lv_obj_t *scr, int idx,
   // Variante 1: Ring nach aussen in die Displayecke geschoben (mehr Platz)
   int ox = 0, oy = 0;
   if (MAIN_LAYOUT == 1) { ox = (idx%2==0) ? -6 : 6; oy = (idx/2==0) ? -4 : -2; }
+  else if (MAIN_LAYOUT == 4) oy = -6;
+  else if (MAIN_LAYOUT == 5) { ox = (idx%2==0) ? -1 : 1; oy = -2; }
   else if (MAIN_LAYOUT >= 2) oy = 9;
+  t.frame = nullptr;
+  if (MAIN_LAYOUT == 5) {   // farbiger Kreis um die ganze Anzeige
+    t.frame = lv_obj_create(cont);
+    lv_obj_remove_style_all(t.frame);
+    lv_obj_set_size(t.frame, 156, 156);
+    lv_obj_align(t.frame, LV_ALIGN_CENTER, ox, 0);
+    lv_obj_set_style_radius(t.frame, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(t.frame, 2, 0);
+    lv_obj_set_style_border_color(t.frame, lv_color_hex(C_GREEN), 0);
+    lv_obj_set_style_border_opa(t.frame, LV_OPA_COVER, 0);
+  }
 
   lv_obj_t *abg = lv_arc_create(cont);
   lv_obj_set_size(abg, ms.arc_d, ms.arc_d); lv_obj_align(abg, LV_ALIGN_CENTER, ox, oy);
@@ -666,7 +682,7 @@ static void create_tile_main(lv_obj_t *scr, int idx,
   lv_label_set_text(lt, title);
   lv_obj_set_style_text_font(lt, ms.title_font==14 ? &lv_font_montserrat_14 : &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(lt, lv_color_hex(ms.title), 0);
-  if (MAIN_LAYOUT == 1) lv_obj_align(lt, LV_ALIGN_CENTER, ox, oy + 68);   // Titel unten in der Ringoeffnung
+  if (LAYOUT_A) lv_obj_align(lt, LV_ALIGN_CENTER, ox, oy + (MAIN_LAYOUT == 1 ? 68 : MAIN_LAYOUT == 5 ? 56 : 64));   // Titel unten in der Ringoeffnung
   else lv_obj_align(lt, LV_ALIGN_TOP_MID, 0, MAIN_LAYOUT >= 2 ? 3 : 6);
 
   t.lbl_val = lv_label_create(cont);
@@ -697,7 +713,7 @@ static void build_page_main(void) {
   lv_obj_set_style_text_font(lbl_obd_status, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(lbl_obd_status, lv_color_hex(C_MUTED), 0);
   lv_obj_align(lbl_obd_status, LV_ALIGN_CENTER, 0, 0);
-  if (MAIN_LAYOUT >= 2) {   // Status als Pille in der Mitte
+  if (MAIN_LAYOUT >= 2 && MAIN_LAYOUT != 5) {   // Status als Pille in der Mitte
     lv_obj_set_style_bg_color(lbl_obd_status, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(lbl_obd_status, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(lbl_obd_status, 2, 0);
@@ -706,7 +722,7 @@ static void build_page_main(void) {
     lv_obj_set_style_pad_hor(lbl_obd_status, 10, 0);
     lv_obj_set_style_pad_ver(lbl_obd_status, 4, 0);
   }
-  if (MAIN_LAYOUT == 1) {   // duenne Trennlinien statt Kacheln
+  if (MAIN_LAYOUT == 1 || MAIN_LAYOUT == 5) {   // duenne Trennlinien statt Kacheln
     static lv_point_precise_t ph[2] = {{40,240},{440,240}}, pv[2] = {{240,40},{240,440}};
     for (int i = 0; i < 2; i++) {
       lv_obj_t *ln = lv_line_create(scr);
@@ -741,7 +757,8 @@ static void update_tile(int idx, const char *vs, int raw, uint32_t col) {
   lv_obj_set_style_arc_color(t.arc_val, lv_color_hex(col), LV_PART_INDICATOR);
   lv_label_set_text(t.lbl_val, vs);
   lv_obj_set_style_text_color(t.lbl_val, lv_color_hex(col), 0);
-  if (MAIN_LAYOUT == 3) lv_obj_set_style_border_color(t.cont, lv_color_hex(col), 0);
+  if (MAIN_LAYOUT == 3 || MAIN_LAYOUT == 4) lv_obj_set_style_border_color(t.cont, lv_color_hex(col), 0);
+  if (t.frame) lv_obj_set_style_border_color(t.frame, lv_color_hex(col), 0);
 }
 
 static void refresh_main(void) {
@@ -792,7 +809,7 @@ static void refresh_main(void) {
   }
   lv_label_set_text(lbl_obd_status, st);
   lv_obj_set_style_text_color(lbl_obd_status, lv_color_hex(stCol), 0);
-  if (MAIN_LAYOUT >= 2) lv_obj_set_style_border_color(lbl_obd_status, lv_color_hex(stCol), 0);
+  if (MAIN_LAYOUT >= 2 && MAIN_LAYOUT != 5) lv_obj_set_style_border_color(lbl_obd_status, lv_color_hex(stCol), 0);
   lv_obj_align(lbl_obd_status, LV_ALIGN_CENTER, 0, 0);
 }
 
