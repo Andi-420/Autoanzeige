@@ -503,6 +503,12 @@ static void lvgl_touch_cb(lv_indev_t *indev, lv_indev_data_t *data) {
 
 static uint32_t lvgl_tick_cb(void) { return millis(); }
 
+extern "C" {
+  LV_FONT_DECLARE(font_boost_76);   // Ladedruck-Wert
+  LV_FONT_DECLARE(font_boost_40);   // Oel- und Ansauglufttemperatur
+  LV_FONT_DECLARE(font_boost_24);   // "BOOST"
+}
+
 // ══════════════════════════════════════════════════════════════════
 // HILFSFUNKTIONEN UI
 // ══════════════════════════════════════════════════════════════════
@@ -584,12 +590,28 @@ static void add_nav_dots(lv_obj_t *scr, int active) {
 // SEITE 1: OBD-HAUPTANZEIGE (4 Kacheln)
 // ══════════════════════════════════════════════════════════════════
 
+#ifndef MAIN_LAYOUT
+#define MAIN_LAYOUT 0
+#endif
 struct Tile {
-  lv_obj_t *arc_val, *lbl_val, *lbl_unit;
+  lv_obj_t *cont, *arc_val, *lbl_val, *lbl_unit;
   int val_min, val_max;
 };
 static Tile tiles[4];
 static lv_obj_t *lbl_obd_status;
+
+struct MainStyle {
+  uint32_t bg, fill, border, track, title, unit;
+  int fill_opa, border_w, radius, arc_d, arc_w, title_font, big_val;
+};
+static const MainStyle MS[4] = {
+  //  bg        fill      border    track     title     unit     opa  bw rad arc w  tf big
+  { 0x0A0A12, 0x12121E, 0x222233, 0x1C1C2C, 0x555577, 0x555577, 255, 1, 16, 126,10, 12, 0 },
+  { 0x000000, 0x000000, 0x000000, 0x262636, 0xC8C8DC, 0x8C8CA8,   0, 0,  0, 150,13, 14, 1 },
+  { 0x000000, 0x16161F, 0x44445E, 0x2A2A3C, 0xE8E8F4, 0x9A9AB8, 255, 2, 20, 138,11, 14, 1 },
+  { 0x000000, 0x0B0B11, 0x00E676, 0x24243A, 0xE8E8F4, 0x9A9AB8, 255, 2, 20, 138,11, 14, 1 },
+};
+static const MainStyle &ms = MS[MAIN_LAYOUT];
 
 static void create_tile_main(lv_obj_t *scr, int idx,
                               const char *title, const char *unit,
@@ -602,61 +624,68 @@ static void create_tile_main(lv_obj_t *scr, int idx,
   int y = (idx/2==0) ? (240-G2-S) : (240+G2);
 
   lv_obj_t *cont = lv_obj_create(scr);
+  t.cont = cont;
   lv_obj_set_pos(cont, x, y);
   lv_obj_set_size(cont, S, S);
-  lv_obj_set_style_bg_color(cont, lv_color_hex(C_SURFACE), 0);
-  lv_obj_set_style_bg_opa(cont, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_color(cont, lv_color_hex(0x222233), 0);
-  lv_obj_set_style_border_width(cont, 1, 0);
-  lv_obj_set_style_radius(cont, 16, 0);
+  lv_obj_set_style_bg_color(cont, lv_color_hex(ms.fill), 0);
+  lv_obj_set_style_bg_opa(cont, ms.fill_opa, 0);
+  lv_obj_set_style_border_color(cont, lv_color_hex(ms.border), 0);
+  lv_obj_set_style_border_width(cont, ms.border_w, 0);
+  lv_obj_set_style_radius(cont, ms.radius, 0);
   lv_obj_set_style_pad_all(cont, 0, 0);
   lv_obj_clear_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
 
+  // Variante 1: Ring nach aussen in die Displayecke geschoben (mehr Platz)
+  int ox = 0, oy = 0;
+  if (MAIN_LAYOUT == 1) { ox = (idx%2==0) ? -6 : 6; oy = (idx/2==0) ? -4 : -2; }
+  else if (MAIN_LAYOUT >= 2) oy = 9;
+
   lv_obj_t *abg = lv_arc_create(cont);
-  lv_obj_set_size(abg, 126, 126); lv_obj_center(abg);
+  lv_obj_set_size(abg, ms.arc_d, ms.arc_d); lv_obj_align(abg, LV_ALIGN_CENTER, ox, oy);
   lv_arc_set_bg_angles(abg, 135, 405); lv_arc_set_value(abg, 100);
-  lv_obj_set_style_arc_color(abg, lv_color_hex(C_RING_BG), LV_PART_MAIN);
-  lv_obj_set_style_arc_width(abg, 10, LV_PART_MAIN);
-  lv_obj_set_style_arc_color(abg, lv_color_hex(C_RING_BG), LV_PART_INDICATOR);
-  lv_obj_set_style_arc_width(abg, 10, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(abg, lv_color_hex(ms.track), LV_PART_MAIN);
+  lv_obj_set_style_arc_width(abg, ms.arc_w, LV_PART_MAIN);
+  lv_obj_set_style_arc_color(abg, lv_color_hex(ms.track), LV_PART_INDICATOR);
+  lv_obj_set_style_arc_width(abg, ms.arc_w, LV_PART_INDICATOR);
   lv_obj_set_style_bg_opa(abg, LV_OPA_TRANSP, LV_PART_MAIN);
   lv_obj_remove_style(abg, NULL, LV_PART_KNOB);
   lv_obj_clear_flag(abg, LV_OBJ_FLAG_CLICKABLE);
 
   t.arc_val = lv_arc_create(cont);
-  lv_obj_set_size(t.arc_val, 126, 126); lv_obj_center(t.arc_val);
+  lv_obj_set_size(t.arc_val, ms.arc_d, ms.arc_d); lv_obj_align(t.arc_val, LV_ALIGN_CENTER, ox, oy);
   lv_arc_set_bg_angles(t.arc_val, 135, 405);
   lv_arc_set_range(t.arc_val, 0, 100); lv_arc_set_value(t.arc_val, 0);
-  lv_obj_set_style_arc_color(t.arc_val, lv_color_hex(0x111122), LV_PART_MAIN);
-  lv_obj_set_style_arc_width(t.arc_val, 1, LV_PART_MAIN);
+  lv_obj_set_style_arc_opa(t.arc_val, LV_OPA_TRANSP, LV_PART_MAIN);
   lv_obj_set_style_arc_color(t.arc_val, lv_color_hex(C_CYAN), LV_PART_INDICATOR);
-  lv_obj_set_style_arc_width(t.arc_val, 10, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_width(t.arc_val, ms.arc_w, LV_PART_INDICATOR);
   lv_obj_set_style_arc_rounded(t.arc_val, true, LV_PART_INDICATOR);
   lv_obj_remove_style(t.arc_val, NULL, LV_PART_KNOB);
   lv_obj_clear_flag(t.arc_val, LV_OBJ_FLAG_CLICKABLE);
 
   lv_obj_t *lt = lv_label_create(cont);
   lv_label_set_text(lt, title);
-  lv_obj_set_style_text_font(lt, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(lt, lv_color_hex(C_MUTED), 0);
-  lv_obj_align(lt, LV_ALIGN_TOP_MID, 0, 6);
+  lv_obj_set_style_text_font(lt, ms.title_font==14 ? &lv_font_montserrat_14 : &lv_font_montserrat_12, 0);
+  lv_obj_set_style_text_color(lt, lv_color_hex(ms.title), 0);
+  if (MAIN_LAYOUT == 1) lv_obj_align(lt, LV_ALIGN_CENTER, ox, oy + 68);   // Titel unten in der Ringoeffnung
+  else lv_obj_align(lt, LV_ALIGN_TOP_MID, 0, MAIN_LAYOUT >= 2 ? 3 : 6);
 
   t.lbl_val = lv_label_create(cont);
   lv_label_set_text(t.lbl_val, "--");
-  lv_obj_set_style_text_font(t.lbl_val, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_font(t.lbl_val, ms.big_val ? &font_boost_40 : &lv_font_montserrat_24, 0);
   lv_obj_set_style_text_color(t.lbl_val, lv_color_hex(C_WHITE), 0);
-  lv_obj_align(t.lbl_val, LV_ALIGN_CENTER, 0, -4);
+  lv_obj_align(t.lbl_val, LV_ALIGN_CENTER, ox, oy - (ms.big_val ? 6 : 4));
 
   t.lbl_unit = lv_label_create(cont);
   lv_label_set_text(t.lbl_unit, unit);
   lv_obj_set_style_text_font(t.lbl_unit, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(t.lbl_unit, lv_color_hex(C_MUTED), 0);
-  lv_obj_align(t.lbl_unit, LV_ALIGN_CENTER, 0, 18);
+  lv_obj_set_style_text_color(t.lbl_unit, lv_color_hex(ms.unit), 0);
+  lv_obj_align(t.lbl_unit, LV_ALIGN_CENTER, ox, oy + (ms.big_val ? 22 : 18));
 }
 
 static void build_page_main(void) {
   lv_obj_t *scr = make_screen();
   screens[PAGE_MAIN] = scr;
+  lv_obj_set_style_bg_color(scr, lv_color_hex(ms.bg), 0);
 
   create_tile_main(scr, 0, "SPANNUNG",   "VOLT",   110, 150);
   create_tile_main(scr, 1, "OEL-TEMP",   "GRAD C", -20, 150);
@@ -668,6 +697,29 @@ static void build_page_main(void) {
   lv_obj_set_style_text_font(lbl_obd_status, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(lbl_obd_status, lv_color_hex(C_MUTED), 0);
   lv_obj_align(lbl_obd_status, LV_ALIGN_CENTER, 0, 0);
+  if (MAIN_LAYOUT >= 2) {   // Status als Pille in der Mitte
+    lv_obj_set_style_bg_color(lbl_obd_status, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(lbl_obd_status, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(lbl_obd_status, 2, 0);
+    lv_obj_set_style_border_color(lbl_obd_status, lv_color_hex(C_MUTED), 0);
+    lv_obj_set_style_radius(lbl_obd_status, 12, 0);
+    lv_obj_set_style_pad_hor(lbl_obd_status, 10, 0);
+    lv_obj_set_style_pad_ver(lbl_obd_status, 4, 0);
+  }
+  if (MAIN_LAYOUT == 1) {   // duenne Trennlinien statt Kacheln
+    static lv_point_precise_t ph[2] = {{40,240},{440,240}}, pv[2] = {{240,40},{240,440}};
+    for (int i = 0; i < 2; i++) {
+      lv_obj_t *ln = lv_line_create(scr);
+      lv_line_set_points(ln, i ? pv : ph, 2);
+      lv_obj_set_style_line_color(ln, lv_color_hex(0x2C2C40), 0);
+      lv_obj_set_style_line_width(ln, 2, 0);
+    }
+    lv_obj_move_foreground(lbl_obd_status);
+    lv_obj_set_style_bg_color(lbl_obd_status, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(lbl_obd_status, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(lbl_obd_status, 8, 0);
+    lv_obj_set_style_pad_ver(lbl_obd_status, 3, 0);
+  }
 
   // Mitte antippen = Fahrt-Statistik
   lv_obj_t *hit = lv_obj_create(scr);
@@ -689,7 +741,7 @@ static void update_tile(int idx, const char *vs, int raw, uint32_t col) {
   lv_obj_set_style_arc_color(t.arc_val, lv_color_hex(col), LV_PART_INDICATOR);
   lv_label_set_text(t.lbl_val, vs);
   lv_obj_set_style_text_color(t.lbl_val, lv_color_hex(col), 0);
-  lv_obj_align(t.lbl_val, LV_ALIGN_CENTER, 0, -4);
+  if (MAIN_LAYOUT == 3) lv_obj_set_style_border_color(t.cont, lv_color_hex(col), 0);
 }
 
 static void refresh_main(void) {
@@ -740,6 +792,7 @@ static void refresh_main(void) {
   }
   lv_label_set_text(lbl_obd_status, st);
   lv_obj_set_style_text_color(lbl_obd_status, lv_color_hex(stCol), 0);
+  if (MAIN_LAYOUT >= 2) lv_obj_set_style_border_color(lbl_obd_status, lv_color_hex(stCol), 0);
   lv_obj_align(lbl_obd_status, LV_ALIGN_CENTER, 0, 0);
 }
 
@@ -1335,11 +1388,6 @@ static int boostPeakDrawn = -1000;
     #error "font_boost_24.c / font_boost_40.c / font_boost_76.c fehlen im Sketch-Ordner - bitte alle Dateien aus dem Repo neben OBD.ino kopieren"
   #endif
 #endif
-extern "C" {
-  LV_FONT_DECLARE(font_boost_76);   // Ladedruck-Wert
-  LV_FONT_DECLARE(font_boost_40);   // Oel- und Ansauglufttemperatur
-  LV_FONT_DECLARE(font_boost_24);   // "BOOST"
-}
 
 // Layout (Durchmesser/Breite der Ringe, vertikale Positionen relativ zur Mitte)
 #define BOOST_RING_D  424
