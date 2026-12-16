@@ -298,26 +298,40 @@ class PortTest(unittest.TestCase):
     def tearDown(self):
         elm327.IS_WINDOWS = self._win
 
-    def test_linux_usb_and_bluetooth_first(self):
+    def _ports(self, show_all):
         class P:
-            def __init__(self, device, description):
-                self.device, self.description = device, description
+            def __init__(self, device, description, hwid):
+                self.device, self.description, self.hwid = device, description, hwid
 
         class LP:
             @staticmethod
             def comports():
-                return [P("/dev/ttyS4", "n/a"), P("/dev/rfcomm0", "n/a"),
-                        P("/dev/ttyUSB0", "USB-Serial Controller D"), P("/dev/ttyACM0", "ELM")]
+                return [P("/dev/ttyS4", "n/a", "n/a"), P("/dev/rfcomm0", "n/a", "n/a"),
+                        P("/dev/ttyS0", "ttyS0", "PNP0501"),
+                        P("/dev/ttyUSB0", "USB-Serial Controller D", "USB VID:PID=067B:2303"),
+                        P("/dev/ttyACM0", "ELM", "USB VID:PID=0483:5740")]
 
         old = elm327.list_ports
         elm327.list_ports = LP
         try:
-            ports = elm327.list_serial_ports()
+            return elm327.list_serial_ports(show_all=show_all)
         finally:
             elm327.list_ports = old
+
+    def test_linux_usb_and_bluetooth_first(self):
+        elm327.IS_WINDOWS = False
+        ports = self._ports(show_all=True)
         self.assertEqual([d for d, _ in ports],
-                         ["/dev/ttyUSB0", "/dev/ttyACM0", "/dev/rfcomm0", "/dev/ttyS4"])
+                         ["/dev/ttyUSB0", "/dev/ttyACM0", "/dev/rfcomm0", "/dev/ttyS0", "/dev/ttyS4"])
         self.assertEqual(ports[2][1], "Bluetooth (rfcomm)")
+
+    def test_linux_only_active_ports(self):
+        """Leere /dev/ttyS* ohne Hardware ausblenden, Schalter 'alle' zeigt sie wieder."""
+        elm327.IS_WINDOWS = False
+        self.assertEqual([d for d, _ in self._ports(show_all=False)],
+                         ["/dev/ttyUSB0", "/dev/ttyACM0", "/dev/rfcomm0", "/dev/ttyS0"])
+        elm327.IS_WINDOWS = True
+        self.assertEqual(len(self._ports(show_all=False)), 5)
 
     def test_linux_messages(self):
         elm327.IS_WINDOWS = False

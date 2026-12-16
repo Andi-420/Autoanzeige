@@ -65,6 +65,9 @@ deshalb das apt-Paket `python3-serial` nehmen.
    - **Linux:** meist `/dev/ttyUSB0` (Wandler mit FTDI-, CH340- oder PL2303-Chip) oder `/dev/ttyACM0`.
      Die USB-Adapter stehen in der Liste oben. Welches Gerät beim Einstecken dazukommt, zeigt
      `ls /dev/ttyUSB* /dev/ttyACM*` im Terminal. Bluetooth-Adapter siehe unten.
+     In der Liste stehen nur Anschlüsse, hinter denen wirklich ein Gerät steckt. Die 32 leeren
+     `/dev/ttyS0` … `/dev/ttyS31`, die Linux immer anlegt, sind ausgeblendet. Mit dem Haken
+     **„alle“** neben ↻ erscheinen sie wieder (das Programm merkt sich die Einstellung).
 4. **Baud: Auto** probiert 38400, 9600, 115200, 57600 und 230400 durch.
    Die Anzeige im Auto nutzt 38400; wenn du die Rate kennst, geht das Verbinden mit fester Rate schneller.
 5. **Verbinden.** Unten rechts stehen dann Adapter, Protokoll (beim Fabia: ISO 15765-4 CAN 11 Bit, 500 kbit/s) und Spannung.

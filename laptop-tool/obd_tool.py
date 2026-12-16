@@ -359,6 +359,11 @@ class App:
         self.port_cb = ttk.Combobox(top, textvariable=self.port_var, width=48, state="readonly")
         self.port_cb.pack(side="left", padx=(4, 2))
         ttk.Button(top, text="↻", width=3, command=self.refresh_ports).pack(side="left")
+        self.allports_var = tk.BooleanVar(value=bool(self.settings.get("all_ports", False)))
+        self.allports_cb = ttk.Checkbutton(top, text="alle", variable=self.allports_var,
+                                           command=self.toggle_all_ports)
+        if sys.platform != "win32":     # unter Windows gibt es nur vorhandene COM-Ports
+            self.allports_cb.pack(side="left", padx=(6, 0))
         ttk.Label(top, text="Baud:").pack(side="left", padx=(12, 0))
         self.baud_var = tk.StringVar(value=self.settings.get("baud", "Auto"))
         ttk.Combobox(top, textvariable=self.baud_var, width=8, state="readonly",
@@ -689,8 +694,13 @@ class App:
 
     # ── Anschluss ────────────────────────────────────────────────────
 
+    def toggle_all_ports(self):
+        self.settings["all_ports"] = self.allports_var.get()
+        self._save_settings()
+        self.refresh_ports()
+
     def refresh_ports(self):
-        ports = list_serial_ports()
+        ports = list_serial_ports(show_all=self.allports_var.get())
         values = ["%s – %s" % (dev, desc) if desc and desc != "n/a" else dev for dev, desc in ports]
         values.append(DEMO_PORT)
         self.port_cb["values"] = values
@@ -705,7 +715,7 @@ class App:
             self._status("Kein COM-Port gefunden. USB-Wandler eingesteckt? Treiber im "
                          "Geräte-Manager prüfen (siehe README). Der Demo-Modus geht trotzdem.")
         elif not ports:
-            self._status("Kein Anschluss gefunden (/dev/ttyUSB*, /dev/ttyACM*, /dev/rfcomm*). "
+            self._status("Kein Adapter gefunden (/dev/ttyUSB*, /dev/ttyACM*, /dev/rfcomm*). "
                          "USB-Wandler eingesteckt? Bluetooth mit rfcomm verbunden? Siehe README. "
                          "Der Demo-Modus geht trotzdem.")
 
@@ -736,6 +746,7 @@ class App:
             self.mis_auto.set(False)
             self.mis_wait = False
         self.port_cb.configure(state="disabled" if on else "readonly")
+        self.allports_cb.configure(state="disabled" if on else "normal")
         self.conn_btn.configure(text="Trennen" if on else "Verbinden", state="normal")
         if on and info:
             parts = [info["version"], "%s Baud" % info["baud"] if info["baud"] != "Demo" else "Demo",
