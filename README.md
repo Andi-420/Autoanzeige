@@ -4,6 +4,8 @@ Auslesen von OBD-II-Werten im Auto und Anzeige auf einem runden 480×480-Touchdi
 
 Gedacht für einen **Skoda Fabia 3 mit 1.0 TSI** (CAN-Bus).
 
+Für einen **Diesel mit Partikelfilter** (z. B. Fabia 3 mit 1.4 TDI) gibt es eine Variante, siehe [Diesel-Variante](#diesel-variante-partikelfilter).
+
 ## Hardware
 
 | Teil | Details |
@@ -72,6 +74,34 @@ Liefert das Auto einen Wert nicht (Antwort `NO DATA`), zeigt die Kachel `N/A`; d
 - Laut ScanMaster: ISO 15765-4 CAN 11 Bit / 500 kbit, Motorsteuergerät antwortet auf `7E8` (angefragt über `7E0`).
 - Das Protokoll wird automatisch erkannt (`ATSP0`, dann `ATDPN`). Startet die Anzeige vor der Zündung, ist es zunächst unbekannt und wird nachgeholt, sobald das Auto antwortet. Erst dann wird auf `7E0` umgeschaltet (vorher blieb die Öltemperatur in diesem Fall bis zum Neustart auf `N/A`). Die Fehlercode-Auswertung kann auch Antworten verarbeiten, die über mehrere CAN-Frames verteilt kommen.
 - Wenn der Adapter nicht mehr antwortet (3 leere Antworten hintereinander), wird er automatisch neu initialisiert.
+
+## Diesel-Variante (Partikelfilter)
+
+Oben in `OBD.ino` steht der Schalter:
+
+```cpp
+#define MOTOR_DIESEL 0   // 0 = Benziner (1.0 TSI), 1 = Diesel mit Partikelfilter
+```
+
+Mit `1` ändert sich Folgendes:
+
+- Die Hauptseite zeigt unten rechts **DPF-RUSS** (Russmenge im Partikelfilter in Gramm) statt des Zündwinkels. Der Ring ist bei `DPF_SOOT_FULL_G` (24 g) voll; Farbe grün bis 60 %, gelb bis 85 %, darüber orange.
+- Während einer **Filter-Regeneration** leuchtet ein oranges Lämpchen **DPF REGEN** (Hauptseite oben, Ladedruckseite unten über dem Öl-Suche-Knopf, im Rundinstrument an der Stelle von COLD). Die zweite Zeile sagt, was hilft:
+  - `LAEUFT`: Drehzahl passt, einfach weiterfahren.
+  - `^ DREHZAHL HOCH` (blinkt): unter `DPF_HINT_RPM` (2000 U/min), also einen Gang runterschalten.
+  - `NICHT ABSTELLEN` (blinkt): Auto steht (unter 5 km/h). Motor laufen lassen, sonst bricht die Regeneration ab.
+- Der Zündwinkel wird nicht mehr abgefragt (gibt es beim Diesel nicht).
+
+Abgefragt wird per UDS `22` am Motorsteuergerät (`7E0`), wie die Öltemperatur:
+
+| Wert | DID | Formel | Intervall |
+|---|---|---|---|
+| Regeneration läuft seit … s (0 = keine) | `207D` | A·256+B | 2 s |
+| Russmasse berechnet | `208B` | (A·256+B)/100 g | 10 s |
+
+**Wichtig:** Diese Nummern stammen von einem VW T6 mit EA288-Motor ([T6-Forum](https://www.t6forum.com/threads/vw-t6-custom-pid-codes-for-dpf.33964/)) und sind am 1.4 TDI **noch nicht geprüft**. Am besten vorher mit dem Laptop-Tool (Tab „Steuergerät“, DIDs lesen) bei laufendem Motor testen. Weitere Kandidaten von dort: `208C` Russ gemessen, `208D` km seit der letzten Regeneration (/10), `2089` Minuten seit der letzten Regeneration, `406C` Ölasche (/100 g). Liefert eine Nummer nichts, bleibt das Lämpchen aus und die Kachel zeigt `N/A`; die Nummern lassen sich oben in `OBD.ino` (`DPF_DID_...`) ändern. Ob die Öltemperatur (`11BD`) beim Diesel genauso funktioniert, ist ebenfalls ungeprüft; sonst hilft die Öl-Suche.
+
+Im Simulator: `SIM_DEFS=-DMOTOR_DIESEL=1 tools/sim/build.sh` (Bilder `out_diesel_*.png`).
 
 ## Warnungen (Summer)
 

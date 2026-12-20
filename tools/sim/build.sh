@@ -36,6 +36,7 @@ if [ ! -f "$B/liblvgl.a" ]; then
 fi
 
 # 4) Sketch + Simulator bauen und ausfuehren
+# Diesel-Variante ansehen: SIM_DEFS=-DMOTOR_DIESEL=1 tools/sim/build.sh
 # Wie die Arduino IDE: Funktions-Prototypen vor die erste Funktion setzen
 python3 "$SIM/arduino_proto.py" "$ROOT/OBD.ino" "$B/sketch.cpp"
 # C-Dateien im Sketch-Ordner (z.B. eigene Schriften font_*.c) mitbauen
@@ -46,7 +47,7 @@ for c in "$ROOT"/*.c; do
   gcc -c -O1 -w -DLV_CONF_INCLUDE_SIMPLE -I"$B" -I"$B/lvgl" "$c" -o "$o"
   EXTRA_OBJ="$EXTRA_OBJ $o"
 done
-g++ -std=gnu++17 -Wall -Wno-unused -DLV_CONF_INCLUDE_SIMPLE \
+g++ -std=gnu++17 -Wall -Wno-unused -DLV_CONF_INCLUDE_SIMPLE $SIM_DEFS \
     -I"$B" -I"$SIM/stub" -I"$B/lvgl" -idirafter "$ROOT" -include Arduino.h \
     "$SIM/sim_main.cpp" $EXTRA_OBJ "$B/liblvgl.a" -lm -o "$B/sim"
 cd "$B"

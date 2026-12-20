@@ -48,6 +48,17 @@
 // ══════════════════════════════════════════════════════════════════
 // KONFIGURATION
 // ══════════════════════════════════════════════════════════════════
+// ── Motorart: HIER UMSCHALTEN ─────────────────────────────────────
+// 0 = Benziner (Fabia 3 / 1.0 TSI): Hauptseite zeigt den Zuendwinkel
+// 1 = Diesel mit Partikelfilter (z.B. Fabia 3 / 1.4 TDI, Motor EA288):
+//     Hauptseite zeigt statt Zuendwinkel die Russmenge im Partikelfilter,
+//     dazu leuchtet waehrend einer Filter-Regeneration das Laempchen "DPF REGEN"
+//     (Hauptseite + Ladedruckseite), mit Hinweis "DREHZAHL HOCH" bzw. "NICHT ABSTELLEN".
+//     Die Messwert-Nummern (DPF_DID_...) stehen weiter unten bei der Oel-Temperatur.
+#ifndef MOTOR_DIESEL
+#define MOTOR_DIESEL 0
+#endif
+
 #define ELM_RX 44
 #define ELM_TX 43
 #define ELM_BAUD 38400
@@ -242,6 +253,22 @@ static ScanStatus gScan = { SCAN_IDLE, 0, "", 0 };
 // Ist fest eingebaut; eine per Oel-Suche gespeicherte andere DID hat Vorrang.
 #define OIL_DID_DEFAULT 0x11BD
 #define OIL_FML_DEFAULT 2           // K/10, siehe OIL_FML_NAME in OilScan.h
+// Diesel-Partikelfilter (nur bei MOTOR_DIESEL 1), UDS 22 am Motorsteuergeraet 7E0.
+// Nummern stammen von einem VW T6 mit EA288-Motor und sind am 1.4 TDI noch NICHT
+// geprueft (vorher z.B. mit dem Laptop-Tool, Tab "Steuergeraet", testen). Liefert eine
+// Nummer keinen Wert, bleibt das Laempchen aus bzw. die Anzeige zeigt N/A.
+#define DPF_DID_REGEN   0x207D   // Dauer der laufenden Regeneration in s (A*256+B), 0 = keine
+#define DPF_DID_SOOT    0x208B   // Russmasse berechnet, (A*256+B)/100 g
+#define DPF_SOOT_FULL_G 24.0f    // so viel Russ = Ring voll (Wert vom T6, beim 1.4 TDI ungeprueft)
+#define DPF_REGEN_MS    2000UL   // Regenerations-Status alle 2 s abfragen
+#define DPF_SOOT_MS     10000UL  // Russmasse aendert sich langsam: alle 10 s
+#define DPF_HINT_RPM    2000     // waehrend der Regeneration darunter: "DREHZAHL HOCH" (blinkt)
+#define DPF_STAND_KMH   5        // langsamer = steht: "NICHT ABSTELLEN"
+static int   gDpfRegenS = 0;      // laufende Regeneration seit ... s (0 = keine)
+static bool  gDpfRegenOK = false;
+static float gDpfSootG = 0.0f;    // Russmasse in g
+static bool  gDpfSootOK = false;
+
 static uint16_t gOilDid = OIL_DID_DEFAULT; // 0 = keine, Standard-PID 0x5C nutzen
 static uint8_t  gOilFml = OIL_FML_DEFAULT; // Formel-Index (siehe OilScan.h), unter Mutex
 
@@ -615,6 +642,79 @@ static lv_obj_t *lbl_obd_status;
 #define MAIN_ARC_D    150
 #define MAIN_ARC_W    13
 
+// ── Laempchen "DPF REGEN" (nur Diesel, MOTOR_DIESEL 1) ──────────────
+// Leuchtet orange wie eine Kontrollleuchte, solange das Steuergeraet eine
+// Partikelfilter-Regeneration meldet. Zweite Zeile = was der Fahrer tun kann:
+//   LAEUFT          Drehzahl passt, einfach weiterfahren
+//   ^ DREHZAHL HOCH unter DPF_HINT_RPM: einen Gang runter (blinkt)
+//   NICHT ABSTELLEN Auto steht: Motor laufen lassen, sonst bricht sie ab (blinkt)
+#define C_REGEN_LAMP  0xB85C00   // dunkles Orange
+#define C_REGEN_TEXT  0xFFE2B8
+#define REGEN_BLINK_MS 400
+#define REGEN_LAMPS   3          // Hauptseite, Ladedruck digital, Ladedruck Rundinstrument
+static lv_obj_t *regenBox[REGEN_LAMPS], *regenHint[REGEN_LAMPS];
+static int regenLampN = 0;
+static int regenState = -1;      // 0 aus, 1 laeuft, 2 Drehzahl zu niedrig, 3 Auto steht
+static bool regenBlinkOn = true;
+
+static void regen_blink_cb(lv_timer_t *t) {
+  bool blink = regenState >= 2;
+  regenBlinkOn = blink ? !regenBlinkOn : true;
+  for (int i = 0; i < regenLampN; i++)
+    lv_obj_set_style_bg_opa(regenBox[i], regenBlinkOn ? LV_OPA_COVER : LV_OPA_30, 0);
+}
+
+static void make_regen_lamp(lv_obj_t *parent, int w, int y) {
+  if (regenLampN >= REGEN_LAMPS) return;
+  lv_obj_t *b = lv_obj_create(parent);
+  lv_obj_remove_style_all(b);
+  lv_obj_set_size(b, w, 42);
+  lv_obj_align(b, LV_ALIGN_CENTER, 0, y);
+  lv_obj_set_style_radius(b, 8, 0);
+  lv_obj_set_style_bg_color(b, lv_color_hex(C_REGEN_LAMP), 0);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+  lv_obj_set_style_shadow_color(b, lv_color_hex(C_REGEN_LAMP), 0);
+  lv_obj_set_style_shadow_width(b, 18, 0);
+  lv_obj_set_style_shadow_opa(b, LV_OPA_70, 0);
+  lv_obj_clear_flag(b, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t *t = lv_label_create(b);
+  lv_label_set_text(t, "DPF REGEN");
+  lv_obj_set_style_text_font(t, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(t, lv_color_hex(C_REGEN_TEXT), 0);
+  lv_obj_set_style_text_letter_space(t, 1, 0);
+  lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 3);
+  lv_obj_t *h = lv_label_create(b);
+  lv_label_set_text(h, "LAEUFT");
+  lv_obj_set_style_text_font(h, &lv_font_montserrat_12, 0);
+  lv_obj_set_style_text_color(h, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_align(h, LV_ALIGN_BOTTOM_MID, 0, -3);
+  lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
+  regenBox[regenLampN] = b; regenHint[regenLampN] = h; regenLampN++;
+  if (regenLampN == 1) lv_timer_create(regen_blink_cb, REGEN_BLINK_MS, nullptr);
+}
+
+// Nach jedem neuen OBD-Datensatz (unabhaengig von der angezeigten Seite)
+static void regen_update(void) {
+  if (!MOTOR_DIESEL) return;
+  int regen, rpm, spd; bool regenOk, spdOk, ecuOk;
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  regen = gDpfRegenS; regenOk = gDpfRegenOK; rpm = gRPM; spd = gSpeed; spdOk = gSpeedOK; ecuOk = gEcuOK;
+  xSemaphoreGive(dataMutex);
+  int st = !(ecuOk && regenOk && regen > 0) ? 0
+         : (spdOk && spd < DPF_STAND_KMH) ? 3
+         : rpm < DPF_HINT_RPM ? 2 : 1;
+  if (st == regenState) return;
+  regenState = st;
+  static const char *hint[] = {"", "LAEUFT", LV_SYMBOL_UP " DREHZAHL HOCH", "NICHT ABSTELLEN"};
+  for (int i = 0; i < regenLampN; i++) {
+    if (st == 0) { lv_obj_add_flag(regenBox[i], LV_OBJ_FLAG_HIDDEN); continue; }
+    lv_label_set_text(regenHint[i], hint[st]);
+    lv_obj_remove_flag(regenBox[i], LV_OBJ_FLAG_HIDDEN);
+  }
+  regen_blink_cb(nullptr);
+}
+
 static void create_tile_main(lv_obj_t *scr, int idx,
                               const char *title, const char *unit,
                               int vmin, int vmax) {
@@ -695,7 +795,10 @@ static void build_page_main(void) {
   create_tile_main(scr, 0, "SPANNUNG",   "VOLT",   110, 150);
   create_tile_main(scr, 1, "OEL-TEMP",   "GRAD C", -20, 150);
   create_tile_main(scr, 2, "KAT-TEMP",   "GRAD C", 0, 1000);
-  create_tile_main(scr, 3, "ZUENDWINKEL","GRAD V.OT", -10, 40);
+  if (MOTOR_DIESEL)   // Diesel: Russmenge im Partikelfilter statt Zuendwinkel (Ring voll = DPF_SOOT_FULL_G)
+    create_tile_main(scr, 3, "DPF-RUSS", "GRAMM", 0, (int)(DPF_SOOT_FULL_G * 10));
+  else
+    create_tile_main(scr, 3, "ZUENDWINKEL","GRAD V.OT", -10, 40);
 
   lbl_obd_status = lv_label_create(scr);
   lv_label_set_text(lbl_obd_status, "INIT");
@@ -714,6 +817,8 @@ static void build_page_main(void) {
   lv_obj_align(hit, LV_ALIGN_CENTER, 0, 0);
   lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(hit, [](lv_event_t*e){ goto_page(PAGE_TRIP); }, LV_EVENT_CLICKED, nullptr);
+
+  if (MOTOR_DIESEL) make_regen_lamp(scr, 150, -190);   // oben zwischen den Ringen
 
   add_nav_dots(scr, PAGE_MAIN);
 }
@@ -760,11 +865,24 @@ static void refresh_main(void) {
   uint32_t cc = !catOk ? C_MUTED : ci > 950 ? C_RED : ci > 850 ? C_ORANGE : ci < 300 ? C_CYAN : C_GREEN;
   update_tile(2, buf, catOk ? ci : 0, cc);
 
-  // Zuendwinkel: negativ = Zuendung nach OT (z.B. Klopfregelung / Kat-Heizen) -> orange
-  if (timingOk) snprintf(buf, sizeof(buf), "%.1f", timing);
-  else          snprintf(buf, sizeof(buf), "N/A");
-  uint32_t tc = !timingOk ? C_MUTED : timing < 0.0f ? C_ORANGE : C_CYAN;
-  update_tile(3, buf, timingOk ? (int)lroundf(timing) : -10, tc);
+  if (MOTOR_DIESEL) {
+    // Russ im Partikelfilter: bis 60 % gruen, bis 85 % gelb, darueber orange (Regeneration faellig)
+    float soot; bool sootOk;
+    xSemaphoreTake(dataMutex, portMAX_DELAY);
+    soot = gDpfSootG; sootOk = gDpfSootOK;
+    xSemaphoreGive(dataMutex);
+    if (sootOk) snprintf(buf, sizeof(buf), "%.1f", soot);
+    else        snprintf(buf, sizeof(buf), "N/A");
+    float f = soot / DPF_SOOT_FULL_G;
+    uint32_t sc = !sootOk ? C_MUTED : f >= 0.85f ? C_ORANGE : f >= 0.60f ? C_YELLOW : C_GREEN;
+    update_tile(3, buf, sootOk ? (int)lroundf(soot * 10.0f) : 0, sc);
+  } else {
+    // Zuendwinkel: negativ = Zuendung nach OT (z.B. Klopfregelung / Kat-Heizen) -> orange
+    if (timingOk) snprintf(buf, sizeof(buf), "%.1f", timing);
+    else          snprintf(buf, sizeof(buf), "N/A");
+    uint32_t tc = !timingOk ? C_MUTED : timing < 0.0f ? C_ORANGE : C_CYAN;
+    update_tile(3, buf, timingOk ? (int)lroundf(timing) : -10, tc);
+  }
 
   // ELM? = Adapter antwortet nicht | ECU? = Adapter ok, Auto antwortet nicht (Zuendung aus?)
   const char *st = !elmOk ? "ELM?" : !ecuOk ? "ECU?" : "OBD OK";
@@ -1752,6 +1870,9 @@ static void build_boost_analog(lv_obj_t *scr) {
   lv_obj_center(lc);
   lv_obj_add_flag(ana_cold, LV_OBJ_FLAG_HIDDEN);
 
+  // Diesel: Regenerations-Laempchen an derselben Stelle (hat Vorrang vor COLD)
+  if (MOTOR_DIESEL) make_regen_lamp(boost_ana, 132, 70);
+
   // Roter Zeiger mit kurzem Ende hinter der Mitte, darueber die schwarze Nabe
   ana_needle = lv_line_create(boost_ana);
   lv_obj_set_pos(ana_needle, 0, 0);
@@ -1877,6 +1998,8 @@ static void build_page_boost(void) {
   lv_obj_t *bs = make_button(dig, 130, 32, C_MUTED, "OEL-SUCHE", &lv_font_montserrat_12);
   lv_obj_align(bs, LV_ALIGN_CENTER, 0, 150);
   lv_obj_add_event_cb(bs, [](lv_event_t*e){ goto_page(PAGE_OILSCAN); }, LV_EVENT_CLICKED, nullptr);
+  // Diesel: Regenerations-Laempchen liegt waehrend der Regeneration ueber dem Knopf
+  if (MOTOR_DIESEL) make_regen_lamp(dig, 160, 150);
 
   // Tipp auf die Ladedruck-Zahl: Umschalten auf den Rundinstrument-Stil mit Zeiger
   lv_obj_add_flag(lbl_boost_val, LV_OBJ_FLAG_CLICKABLE);
@@ -1937,7 +2060,7 @@ static void refresh_boost(void) {
 
   // Kontrollleuchte "COLD" im Rundinstrument
   if (ana_cold) {
-    bool cold = ecuOk && oilOk && oil < OIL_COLD_C;
+    bool cold = ecuOk && oilOk && oil < OIL_COLD_C && regenState <= 0;
     if (cold == lv_obj_has_flag(ana_cold, LV_OBJ_FLAG_HIDDEN)) {
       if (cold) lv_obj_remove_flag(ana_cold, LV_OBJ_FLAG_HIDDEN);
       else      lv_obj_add_flag(ana_cold, LV_OBJ_FLAG_HIDDEN);
@@ -2945,6 +3068,11 @@ static void obdTask(void *param) {
   uint32_t tDtc = millis() - DTC_CHECK_MS + DTC_FIRST_MS;   // erste Pruefung kurz nach dem Start
   PidBackoff boCat = {0, 0}, boTiming = {0, 0}, boIat = {0, 0}, boSpd = {0, 0};
   uint8_t oilFail = 0, oilMiss = 0;
+#if MOTOR_DIESEL
+  uint32_t tDpfR = 0, tDpfS = 0;
+  PidBackoff boDpfR = {0, 0}, boDpfS = {0, 0};
+  uint8_t dpfMissR = 0, dpfMissS = 0;
+#endif
   uint32_t tRate = millis(), nCycles = 0;
 
   for (;;) {
@@ -3015,6 +3143,8 @@ static void obdTask(void *param) {
     bool catOk = gCatOK, timingOk = gTimingOK;
     int iat = gIntakeTemp; bool iatOk = gIntakeOK;
     int spd = gSpeed; bool spdOk = gSpeedOK;
+    int dpfRegen = gDpfRegenS; bool dpfRegenOk = gDpfRegenOK;
+    float dpfSoot = gDpfSootG; bool dpfSootOk = gDpfSootOK;
 
     uint32_t now = millis();
 
@@ -3036,8 +3166,8 @@ static void obdTask(void *param) {
     else if (obdQuery("010B", "410B", a, b))
       mapKPa = (float)a; // PID 0x0B liefert Druck direkt in kPa (0-255)
 
-    // ── Zuendwinkel: 4x pro Sekunde ────────────────────────────────
-    if (now - tTiming >= TIMING_MS && pidDue(boTiming, now)) {
+    // ── Zuendwinkel: 4x pro Sekunde (Diesel hat keinen, wird dort nicht abgefragt) ──
+    if (!MOTOR_DIESEL && now - tTiming >= TIMING_MS && pidDue(boTiming, now)) {
       tTiming = now;
       bool okT = obdQuery("010E", "410E", a, b);
       if (okT) timing = a / 2.0f - 64.0f;   // A/2 - 64 Grad vor OT
@@ -3115,6 +3245,36 @@ static void obdTask(void *param) {
           tOilRetry = now;
         }
       }
+
+#if MOTOR_DIESEL
+      // Partikelfilter: Regenerations-Status und Russmasse (herstellerspezifisch, Header 7E0).
+      // Einzelne Aussetzer ueberbruecken (letzten Wert halten), sonst flackert das Laempchen.
+      if (now - tDpfR >= DPF_REGEN_MS && pidDue(boDpfR, now)) {
+        tDpfR = now;
+        uint8_t d[8] = {0}, nrc = 0;
+        int n = udsRead(DPF_DID_REGEN, d, sizeof(d), &nrc);
+        bool okR = n >= 2;
+        if (okR) {
+          int v = (int)d[0] * 256 + d[1];
+          if ((v > 0) != (dpfRegen > 0) || !dpfRegenOk)
+            Serial.printf("[DPF] Regeneration %s (%d s)\n", v > 0 ? "laeuft" : "aus", v);
+          dpfRegen = v; dpfRegenOk = true; dpfMissR = 0;
+        } else if (!dpfRegenOk || ++dpfMissR >= OIL_HOLD_N) {
+          dpfRegenOk = false;
+        }
+        pidResult(boDpfR, okR, now);
+      }
+      if ((tDpfS == 0 || now - tDpfS >= DPF_SOOT_MS) && pidDue(boDpfS, now)) {
+        tDpfS = now;
+        uint8_t d[8] = {0}, nrc = 0;
+        int n = udsRead(DPF_DID_SOOT, d, sizeof(d), &nrc);
+        bool okS = n >= 2;
+        if (okS) { dpfSoot = ((int)d[0] * 256 + d[1]) / 100.0f; dpfSootOk = true; dpfMissS = 0; }
+        else if (!dpfSootOk || ++dpfMissS >= OIL_HOLD_N) dpfSootOk = false;
+        pidResult(boDpfS, okS, now);
+        if (!okS) tDpfS = now - DPF_SOOT_MS + DPF_REGEN_MS;   // Aussetzer: in 2 s nochmal
+      }
+#endif
     }
 
     // ── Umgebungsdruck aendert sich kaum: alle 10 s ────────────────
@@ -3144,7 +3304,8 @@ static void obdTask(void *param) {
     if (sleepDue(ecuOk, batt, now)) goSleep(batt);
     if (!elmOk) Serial.println("[ELM] keine Antwort mehr -> Neuinitialisierung");
     // Steuergeraet schweigt (Zuendung aus): keine alten Werte stehen lassen, sondern N/A
-    if (!ecuOk) { oilOk = false; catOk = false; timingOk = false; iatOk = false; spdOk = false; }
+    if (!ecuOk) { oilOk = false; catOk = false; timingOk = false; iatOk = false; spdOk = false;
+                  dpfRegenOk = false; dpfSootOk = false; }
 
     xSemaphoreTake(dataMutex, portMAX_DELAY);
     gBatt = batt;
@@ -3159,6 +3320,8 @@ static void obdTask(void *param) {
     gTiming = timing; gTimingOK = timingOk;
     gIntakeTemp = iat; gIntakeOK = iatOk;
     gSpeed = spd; gSpeedOK = spdOk;
+    gDpfRegenS = dpfRegen; gDpfRegenOK = dpfRegenOk;
+    gDpfSootG = dpfSoot; gDpfSootOK = dpfSootOk;
     gElmOK = elmOk;
     gEcuOK = ecuOk;
     gNewData = true;
@@ -3426,6 +3589,7 @@ void loop() {
   if (newData) {
     trip_update();
     warn_check_temps();
+    regen_update();
     if (curPage == PAGE_MAIN) refresh_main();
     if (curPage == PAGE_BOOST) refresh_boost();
     if (curPage == PAGE_TRIP) refresh_trip();
