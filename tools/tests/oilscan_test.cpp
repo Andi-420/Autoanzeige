@@ -33,5 +33,9 @@ int main(){
   OilCand c[8]; int k=oil_scan_eval(h,5,15,90,c,8);
   for(int i=0;i<k;i++)printf("cand %04X %s %.1f->%.1f %s\n",c[i].did,OIL_FML_NAME[c[i].fml],c[i].cold,c[i].warm,c[i].likeCoolant?"(KW)":"");
   CHECK(k==3); CHECK(c[0].did==0x1002&&!c[0].likeCoolant); CHECK(c[1].did==0x1004&&c[1].fml==2); CHECK(c[2].did==0x1001&&c[2].likeCoolant);
+  // Mehr Kandidaten als Plaetze: das Oel (letzte DID) darf nicht von Kuehlwasser-Werten verdraengt werden
+  OilHit m[4]={}; for(int i=0;i<3;i++) m[i]={(uint16_t)(0x1001+i),1,{55,0},{130,0},true};
+  m[3]={0x11BD,2,{0x0B,0x6C},{0x0E,0xD8},true};
+  k=oil_scan_eval(m,4,15,90,c,3); CHECK(k==3); CHECK(c[0].did==0x11BD&&!c[0].likeCoolant);
   printf(fails?"%d FEHLER\n":"alle Tests ok\n",fails); return fails;
 }

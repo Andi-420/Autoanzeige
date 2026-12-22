@@ -122,8 +122,10 @@ class LiveReader:
             st, val = self.elm.uds_read(OIL_DID)
             if st == dec.UDS_OK and len(val) >= 2:
                 return ((val[0] << 8) | val[1]) / 10.0 - 273.1
-            if st == dec.UDS_NEG or not self.elm.is_can:
-                self.oil_source = "015C"    # Steuergerät kennt die DID nicht
+            # Nur wenn das Steuergerät die Kennnummer wirklich nicht kennt. "Beschäftigt" (0x21)
+            # o. ä. ist vorübergehend, sonst wäre die Öltemperatur bis zum Neustart weg.
+            if (st == dec.UDS_NEG and val in (0x11, 0x12, 0x31)) or not self.elm.is_can:
+                self.oil_source = "015C"
             return None
         return self._pid1("5C", lambda d: d[0] - 40)
 

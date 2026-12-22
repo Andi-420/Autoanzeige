@@ -837,7 +837,11 @@ class App:
 
     def _stop_rec(self):
         f, _, _, n, name = self.rec
-        f.close()
+        try:
+            f.close()
+        except OSError as e:
+            self._rec_failed(e)
+            return
         self.rec = None
         self.rec_btn.configure(text="●  CSV-Aufzeichnung")
         self.rec_lbl.configure(text="gespeichert: %s (%d Zeilen)" % (name, n), foreground=C_DIM)
@@ -851,7 +855,21 @@ class App:
                 getattr(self, "on_" + kind)(data)
         except queue.Empty:
             pass
-        self.root.after(50, self._poll)
+        except OSError as e:        # z. B. Stick mit der CSV-Datei abgezogen, Platte voll
+            self._rec_failed(e)
+        finally:                    # immer weiter abholen, sonst friert die Anzeige ein
+            self.root.after(50, self._poll)
+
+    def _rec_failed(self, exc):
+        """Schreiben der CSV-Datei fehlgeschlagen: Aufzeichnung beenden, Live-Werte laufen weiter."""
+        if self.rec:
+            try:
+                self.rec[0].close()
+            except OSError:
+                pass
+            self.rec = None
+            self.rec_btn.configure(text="●  CSV-Aufzeichnung")
+        self.rec_lbl.configure(text="Aufzeichnung abgebrochen: %s" % exc, foreground=C_RED)
 
     def on_busy(self, text):
         self._status(text)

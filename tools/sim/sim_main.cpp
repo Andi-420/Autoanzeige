@@ -8,6 +8,7 @@
 #include "sketch.cpp"
 #include <vector>
 SerialC Serial; TwoWire Wire;
+const char* (*elmReply)(const char*)=nullptr;
 volatile uint8_t Touch_interrupts=0; CST820_Touch touch_data={0};
 uint8_t Touch_Read_Data(void){return 1;} uint8_t Touch_Init(void){return 1;} void Touch_CST820_ISR(void){}
 void LCD_Init(void){} void LCD_Sleep(void){} void CST820_AutoSleep(bool){} void Set_Backlight(uint8_t){}
@@ -54,6 +55,24 @@ int main(){
     if(dtc_parse("43 01 01 23", "47", true, c, DTC_MAX)!=-1||dtc_parse("43 01 01 23", "43", true, c, DTC_MAX)!=1){printf("FEHLER dtc_parse Kennung\n");return 2;}
     if(dtc_parse("00A\n0: 47 04 01 23 04 56\n1: 07 89 0A BC 00 00", "47", true, c, DTC_MAX)!=4){printf("FEHLER dtc_parse 47 Multi-Frame\n");return 2;}
   }
+  { // Schlaf-Entscheidung: Zuendung seit 4 min aus, Display wird gerade angetippt -> wach bleiben
+    fakeMs=1000000; sEcuAliveMs=fakeMs-240000; gLastTouchMs=0;
+    if(!sleepDue(false,12.4f)){printf("FEHLER schlaeft nicht ein\n");return 2;}
+    gLastTouchMs=fakeMs;
+    if(sleepDue(false,12.4f)){printf("FEHLER Antippen haelt nicht wach\n");return 2;}
+    fakeMs+=SLEEP_TOUCH_MS+1;
+    if(!sleepDue(false,12.4f)){printf("FEHLER schlaeft nach dem Antippen nie ein\n");return 2;}
+    if(sleepDue(false,14.1f)){printf("FEHLER schlaeft trotz Ladespannung\n");return 2;}
+    fakeMs=0; sEcuAliveMs=0; gLastTouchMs=0; gSleepIn=-1; }
+  { // Fehlercodes lesen: "NO DATA" bei Zuendung aus ist kein leerer Fehlerspeicher
+    static bool ign; int cnt=dtcCount, st=gDtcState;
+    elmReply=[](const char*c)->const char*{ return !strncmp(c,"AT",2)?"OK": !strncmp(c,"010C",4)&&ign?"410C0FA0":"NO DATA"; };
+    ign=false; elmFetchDTC(false);
+    if(gDtcState!=DTC_ERROR||dtcCount!=cnt){printf("FEHLER Zuendung aus gilt als fehlerfrei\n");return 2;}
+    ign=true; elmFetchDTC(false);
+    if(gDtcState!=DTC_DONE||dtcCount!=0){printf("FEHLER leerer Fehlerspeicher nicht erkannt\n");return 2;}
+    elmReply=nullptr; dtcCount=cnt; gDtcState=st; gNewDTC=false; sEcuFail=0; pendCount=3; }
+  if(elmParseVolt("12.6V")<12.5f||elmParseVolt("410C1AF8")!=0||elmParseVolt("NO DATA")!=0){printf("FEHLER elmParseVolt\n");return 2;}
   // Oel-Suche: Live-Phase mit Beispiel-Kandidaten
   gScan.phase=SCAN_LIVE; gScan.hits=212; gScan.nCand=3; gOilDid=0x1002; gOilFml=0;
   snprintf(gScan.msg,sizeof(gScan.msg),"3 Kandidat(en), KW kalt 14 / warm 91 C.\nOel ist warm meist etwas ueber KW.\nKandidat LANG druecken = speichern.");
@@ -77,6 +96,11 @@ int main(){
     char fn[64]; snprintf(fn,64,"out_%s.ppm",names[p]); save(fn);
     printf("Seite %s:\n",names[p]); total+=check(screens[p],names[p]);
   }
+  gDtcState=DTC_ERROR; gElmOK=false; curPage=PAGE_DTC; refresh_dtc_ui(); refresh_main();
+  lv_screen_load(screens[PAGE_DTC]); fakeMs+=1000; lv_refr_now(display); save("out_dtc_fehler.ppm");
+  printf("Seite dtc_fehler:\n"); total+=check(screens[PAGE_DTC],"dtc_fehler");
+  lv_screen_load(screens[PAGE_MAIN]); fakeMs+=1000; lv_refr_now(display); save("out_main_elm.ppm");
+  gDtcState=DTC_DONE; gElmOK=true;
   // Warn-Hinweisfeld (oberste Ebene) ueber der Hauptseite: zu heisses Oel
   build_warn_box();
   gOilTemp=123; warn_check_temps(); warn_update();

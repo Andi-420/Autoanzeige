@@ -34,16 +34,20 @@ uint8_t Read_EXIOS(uint8_t REG) {
   return I2C_Read_EXIO(REG);
 }
 
-void Set_EXIO(uint8_t Pin, uint8_t State) {
-  if (State > 1 || Pin < 1 || Pin > 8) { printf("Set_EXIO: bad param\r\n"); return; }
-  uint8_t bits = Read_EXIOS(TCA9554_OUTPUT_REG);
-  if (State) bits |=  (0x01 << (Pin-1));
-  else       bits &= ~(0x01 << (Pin-1));
-  I2C_Write_EXIO(TCA9554_OUTPUT_REG, bits);
+// Gewuenschter Stand der Ausgaenge. Frueher wurde er vor jeder Aenderung aus dem Chip
+// zurueckgelesen: ein I2C-Lesefehler lieferte 0xFF und schaltete damit auch den Summer ein.
+static uint8_t exioOut = 0x7F;   // alles HIGH, Summer (EXIO8) aus
+
+bool Set_EXIO(uint8_t Pin, uint8_t State) {
+  if (State > 1 || Pin < 1 || Pin > 8) { printf("Set_EXIO: bad param\r\n"); return false; }
+  if (State) exioOut |=  (0x01 << (Pin-1));
+  else       exioOut &= ~(0x01 << (Pin-1));
+  return I2C_Write_EXIO(TCA9554_OUTPUT_REG, exioOut) == 0;
 }
 
 void Set_EXIOS(uint8_t PinState) {
-  I2C_Write_EXIO(TCA9554_OUTPUT_REG, PinState);
+  exioOut = PinState;
+  I2C_Write_EXIO(TCA9554_OUTPUT_REG, exioOut);
 }
 
 void Set_Toggle(uint8_t Pin) {

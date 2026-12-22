@@ -743,6 +743,7 @@ static void refresh_main(void) {
   char buf[12];
   dtostrf(batt,4,1,buf); char*p=buf; while(*p==' ')p++;
   uint32_t bc = batt<11.5f?C_RED:batt<12.5f?C_YELLOW:C_GREEN;
+  if (!elmOk || batt < 1.0f) { snprintf(buf, sizeof(buf), "N/A"); p = buf; bc = C_MUTED; batt = 0; }
   update_tile(0, p, (int)(batt*10.0f), bc);
 
   if (oilOk) {
@@ -853,9 +854,10 @@ static void refresh_dtc_ui(void) {
 
   if (state != DTC_DONE) {
     const char *msg = state == DTC_READING ? "Lese Fehlercodes..."
-                    : state == DTC_ERROR   ? "Fehler beim Auslesen"
+                    : state == DTC_ERROR   ? "Fehler beim Auslesen\nZuendung an?"
                     : "Tippe zum Auslesen";
     lv_label_set_text(lbl_dtc_count, msg);
+    lv_obj_set_style_text_align(lbl_dtc_count, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(lbl_dtc_count,
       lv_color_hex(state == DTC_ERROR ? C_RED : C_MUTED), 0);
     lv_obj_align(lbl_dtc_count, LV_ALIGN_CENTER, 0, 98);
@@ -907,8 +909,8 @@ static bool     bzOn = false;
 
 static void buzzer_set(bool on) {
   if (on == bzOn) return;          // nur bei Aenderung auf den I2C-Bus
-  bzOn = on;
-  Set_EXIO(EXIO_PIN8, on ? High : Low);
+  // I2C-Fehler: im Zweifel gilt der Summer als an, dann schaltet buzzer_tick() ihn sicher aus
+  if (Set_EXIO(EXIO_PIN8, on ? High : Low) || on) bzOn = on;
 }
 
 static void buzzer_start(const uint16_t *pat) {
@@ -923,7 +925,11 @@ static void buzzer_stop(void) {
 
 // Ohne Warten: wird aus loop() aufgerufen und schaltet nach Ablauf der Zeit weiter
 static void buzzer_tick(void) {
-  if (!bzPat || millis() - bzT < bzPat[bzIdx]) return;
+  if (!bzPat) {                    // Ausschalten fehlgeschlagen? Weiter versuchen statt Dauerton
+    if (bzOn && millis() - bzT >= 100) { bzT = millis(); buzzer_set(false); }
+    return;
+  }
+  if (millis() - bzT < bzPat[bzIdx]) return;
   bzT = millis();
   if (bzPat[++bzIdx] == 0) { buzzer_stop(); return; }
   buzzer_set((bzIdx & 1) == 0);    // gerade Stelle = an, ungerade = aus
@@ -2366,6 +2372,13 @@ static String elmSendCmd(const char *cmd, uint32_t ms = 2000) {
   return r;
 }
 
+// "12.6V" -> 12.6. Verspaetete Antworten auf eine andere Abfrage ("410C1AF8") ergaeben sonst
+// eine Fantasie-Spannung, die das Geraet wach haelt oder weckt. 0 = keine gueltige Spannung.
+static float elmParseVolt(const String &r) {
+  float f = r.toFloat();
+  return (f >= 5.0f && f <= 20.0f) ? f : 0.0f;
+}
+
 // Antwort des ELM327 selbst ist leer => Adapter antwortet nicht (abgezogen/tot)
 // Antworten wie NO DATA / UNABLE TO CONNECT => ELM ok, aber Steuergeraet schweigt
 static bool elmIsEcuError(const String &r) {
@@ -2571,6 +2584,8 @@ static int dtc_parse(const char *resp, const char *tag, bool isCan, char out[][6
   return any ? count : -1;
 }
 
+static bool obdQuery(const char *cmd, const char *tag, uint8_t &a, uint8_t &b);
+
 // Fehlerspeicher lesen (Mode 03). Beim Antippen von AUSLESEN zusaetzlich die anstehenden
 // Codes (Mode 07). Beides liest nur; geloescht (Mode 04) wird hier nie.
 // background = minuetliche Pruefung im Fahrbetrieb (nur Mode 03, damit sie kurz bleibt):
@@ -2587,6 +2602,13 @@ static void elmFetchDTC(bool background) {
   char codes[DTC_MAX][6], pcodes[DTC_MAX][6];
   int n = resp.length() ? dtc_parse(resp.c_str(), "43", gIsCan, codes, DTC_MAX) : -1;
   int n7 = resp7.length() ? dtc_parse(resp7.c_str(), "47", gIsCan, pcodes, DTC_MAX) : PEND_ERROR;
+  // "NO DATA" heisst "keine Codes" - aber auch "Auto antwortet nicht" (Zuendung aus).
+  // Deshalb nachfragen: ohne Antwort auf die Drehzahl gilt der Fehlerspeicher als nicht
+  // gelesen (sonst stuende dort "0 gespeichert" und bekannte Codes wuerden wieder als neu gemeldet).
+  if (n == 0 && resp.indexOf("NO DATA") >= 0) {
+    uint8_t a, b;
+    if (!obdQuery("010C", "410C", a, b)) n = -1;
+  }
   if (!background) {
     resp7.replace("\n", " ");
     Serial.printf("[DTC] Anstehend (07): Antwort '%s' -> %d\n", resp7.c_str(), n7);
@@ -2686,7 +2708,9 @@ static int udsRead(uint16_t did, uint8_t *out, int maxOut, uint8_t *nrc, uint32_
     return UDS_NONE;
   }
   sElmSilent = 0;
-  return uds_parse(r.c_str(), did, out, maxOut, nrc);
+  int n = uds_parse(r.c_str(), did, out, maxOut, nrc);
+  if (n != UDS_NONE) sEcuFail = 0;   // auch eine Ablehnung zeigt: das Steuergeraet antwortet
+  return n;
 }
 
 static void scanStatus(int phase, const char *fmt, ...) {
@@ -2777,6 +2801,8 @@ static void oilScanCold(bool full) {
   sCoolCold = 0;
   readCoolant(sCoolCold);
   // Treffer speichern, damit der Warm-Vergleich auch nach Zuendung aus/an klappt
+  // (alten Eintrag zuerst loeschen: alt + neu zusammen passen bei vielen Treffern nicht in den NVS)
+  prefs.remove("scanHits");
   prefs.putBytes("scanHits", sHits, sHitCount * sizeof(OilHit));
   prefs.putFloat("scanCool", sCoolCold);
   scanRestoreHeader();
@@ -2902,13 +2928,17 @@ static void pidResult(PidBackoff &p, bool ok, uint32_t now) {
 static uint32_t sEcuAliveMs = 0;   // letzter Zeitpunkt, zu dem das Steuergeraet geantwortet hat
 
 // true = jetzt einschlafen. Setzt nebenbei den Countdown fuer die Anzeige.
-static bool sleepDue(bool ecuAlive, float batt, uint32_t now) {
+static bool sleepDue(bool ecuAlive, float batt) {
+  // Erst den Touch-Zeitpunkt lesen, dann die Uhr: Laege die Uhrzeit vor dem Antippen (z.B.
+  // Zyklusbeginn), ergaebe "now - touch" eine riesige Zahl und Antippen schickte das Geraet
+  // schlafen, statt es wach zu halten.
+  uint32_t touch = gLastTouchMs;
+  uint32_t now = millis();
   if (ecuAlive) sEcuAliveMs = now;
   int phase;
   xSemaphoreTake(dataMutex, portMAX_DELAY);
   phase = gScan.phase;
   xSemaphoreGive(dataMutex);
-  uint32_t touch = gLastTouchMs;
   bool busy = phase == SCAN_COLD || phase == SCAN_WARM;      // Oel-Suche laeuft
   bool charging = batt > SLEEP_VOLT_MAX;                      // Lichtmaschine laedt
   uint32_t silent = now - sEcuAliveMs;
@@ -2938,6 +2968,8 @@ static void goSleep(float batt) {
 static void obdTask(void *param) {
   sEcuAliveMs = millis();    // nach dem Start erst einmal SLEEP_AFTER_MS Schonfrist
   elmSerial.begin(ELM_BAUD, SERIAL_8N1, ELM_RX, ELM_TX);
+  delay(20);
+  elmSerial.print("\r");     // nach dem Antippen schlaeft der ELM evtl. noch (AT LP): erst wecken
   delay(1000);
   elmInit();
 
@@ -2966,7 +2998,7 @@ static void obdTask(void *param) {
       // Adapter antwortet gar nicht: ebenfalls nach SLEEP_AFTER_MS schlafen.
       // Spannung ist dann unbekannt (0) - eine alte Fahrt-Spannung (> 13 V)
       // wuerde sonst als "Lichtmaschine laedt" gelten und den Schlaf verhindern.
-      if (sleepDue(false, 0.0f, millis())) goSleep(rtcBatt);
+      if (sleepDue(false, 0.0f)) goSleep(rtcBatt);
       delay(5000);
       elmInit();
       sElmSilent = 0;
@@ -2979,11 +3011,13 @@ static void obdTask(void *param) {
     if (scmd == SCMD_COLD || scmd == SCMD_COLD_FULL) {
       gScanCmd = SCMD_NONE;
       oilScanCold(scmd == SCMD_COLD_FULL);
+      sEcuAliveMs = millis();   // waehrend der Suche lief die Schlaf-Pruefung nicht mit
       continue;
     }
     if (scmd == SCMD_WARM) {
       gScanCmd = SCMD_NONE;
       oilScanWarm();
+      sEcuAliveMs = millis();
       continue;
     }
     if (scmd == SCMD_ABORT) gScanCmd = SCMD_NONE;   // es lief nichts
@@ -2996,6 +3030,7 @@ static void obdTask(void *param) {
     // Schlaf-Pruefung laeuft (Seite offen + Zuendung aus = nie schlafen)
     if (sphase == SCAN_LIVE && curPage == PAGE_OILSCAN && sElmSilent < 3 && sEcuFail < 4) {
       oilScanLive();
+      sEcuAliveMs = millis();   // Zuendung aus: Schonfrist ab jetzt, nicht ab Beginn der Live-Anzeige
       delay(200);
       continue;
     }
@@ -3053,7 +3088,7 @@ static void obdTask(void *param) {
       if (v.length() == 0) { if (sElmSilent < 255) sElmSilent++; }
       else {
         sElmSilent = 0;
-        float f = v.toFloat();   // "12.6V" -> 12.6
+        float f = elmParseVolt(v);
         if (f > 1.0f) batt = f;
       }
 
@@ -3097,7 +3132,8 @@ static void obdTask(void *param) {
         uint8_t d[8] = {0}, nrc = 0;
         float t;
         int n = udsRead(oilDid, d, sizeof(d), &nrc);
-        if (n >= 0 && oil_fml_eval(oilFml, d, n, &t)) {
+        // Unplausible Werte (z.B. FFFF bei Sensorfehler = 6280 C) wie einen Lesefehler behandeln
+        if (n >= 0 && oil_fml_eval(oilFml, d, n, &t) && t > -50.0f && t < 200.0f) {
           oil = (int)lroundf(t);
           oilOk = true;
           oilMiss = 0;
@@ -3141,7 +3177,7 @@ static void obdTask(void *param) {
     bool elmOk = sElmSilent < 3;          // 3x gar keine Antwort => Adapter weg
     bool ecuOk = elmOk && sEcuFail < 4;   // ELM da, aber Steuergeraet schweigt
     if (batt > 1.0f) rtcBatt = batt;
-    if (sleepDue(ecuOk, batt, now)) goSleep(batt);
+    if (sleepDue(ecuOk, batt)) goSleep(batt);
     if (!elmOk) Serial.println("[ELM] keine Antwort mehr -> Neuinitialisierung");
     // Steuergeraet schweigt (Zuendung aus): keine alten Werte stehen lassen, sondern N/A
     if (!ecuOk) { oilOk = false; catOk = false; timingOk = false; iatOk = false; spdOk = false; }
@@ -3221,7 +3257,7 @@ static bool quickEngineCheck(float &batt, int &rpm) {
   elmSerial.print("\r");     // weckt den ELM aus dem Stromsparmodus (AT LP)
   delay(1100);
   elmSendCmd("ATE0", 500); elmSendCmd("ATS0", 500); elmSendCmd("ATH0", 500);
-  float f = elmSendCmd("ATRV", 1000).toFloat();   // "12.4V" -> 12.4
+  float f = elmParseVolt(elmSendCmd("ATRV", 1000));
   if (f > 1.0f) batt = f;
   if (rtcProto) {
     // ATTP statt ATSP: probiert das Protokoll, ohne es ins EEPROM des ELM zu schreiben
@@ -3285,10 +3321,11 @@ void setup() {
   delay(50);
 
   // ── 2. TCA9554 ZUERST — setzt Touch-Reset-Pin HIGH ────────
+  // Erst die Pegel, dann auf Ausgang schalten: alles HIGH ausser dem Summer (EXIO8),
+  // sonst piept er bei jedem Start kurz
+  Set_EXIOS(0x7F);
   TCA9554PWR_Init(0x00);
-  Set_EXIOS(0xFF);
   delay(50);
-  Set_EXIO(EXIO_PIN8, Low); // Buzzer aus
 
   // ── 3. I2C Scanner ────────────────────────────────────────
   printf("[I2C] Scan...\n");
