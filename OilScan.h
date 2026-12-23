@@ -122,17 +122,25 @@ struct OilCand {
 static int oil_scan_eval(const OilHit *hits, int n, float coolCold, float coolWarm,
                          OilCand *out, int maxOut) {
   int cnt = 0;
-  for (int i = 0; i < n && cnt < maxOut; i++) {
+  for (int i = 0; i < n; i++) {
     const OilHit &h = hits[i];
     if (!h.warmOk) continue;
     for (int f = 0; f < OIL_FML_COUNT; f++) {
       float c, w;
       if (!oil_fml_eval(f, h.cold, h.len, &c) || !oil_fml_eval(f, h.warm, h.len, &w)) continue;
       if (c < -30 || c > 70 || w < 60 || w > 150 || w - c < 20) continue;
-      OilCand &k = out[cnt++];
-      k.did = h.did; k.fml = (uint8_t)f; k.cold = c; k.warm = w;
       float dc = c - coolCold, dw = w - coolWarm;
-      k.likeCoolant = (dc > -2.5f && dc < 2.5f && dw > -2.5f && dw < 2.5f);
+      bool likeCoolant = (dc > -2.5f && dc < 2.5f && dw > -2.5f && dw < 2.5f);
+      int pos = cnt;
+      if (cnt < maxOut) cnt++;
+      else {               // Liste voll: ein Kuehlwasser-Kandidat macht Platz fuer einen echten
+        if (likeCoolant) break;
+        for (pos = maxOut - 1; pos >= 0 && !out[pos].likeCoolant; pos--) {}
+        if (pos < 0) break;
+      }
+      OilCand &k = out[pos];
+      k.did = h.did; k.fml = (uint8_t)f; k.cold = c; k.warm = w;
+      k.likeCoolant = likeCoolant;
       break;
     }
   }

@@ -25,7 +25,7 @@ void    Mode_EXIO(uint8_t Pin, uint8_t State);
 void    Mode_EXIOS(uint8_t PinState);
 uint8_t Read_EXIO(uint8_t Pin);
 uint8_t Read_EXIOS(uint8_t REG = TCA9554_INPUT_REG);
-void    Set_EXIO(uint8_t Pin, uint8_t State);
+bool    Set_EXIO(uint8_t Pin, uint8_t State);
 void    Set_EXIOS(uint8_t PinState);
 void    Set_Toggle(uint8_t Pin);
 void    TCA9554PWR_Init(uint8_t PinState = 0x00);

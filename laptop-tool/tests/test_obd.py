@@ -289,6 +289,24 @@ class SimulatorTest(unittest.TestCase):
             lr.cycle()          # nach 3 Befehlen ohne Antwort: Fehlermeldung
 
 
+class OilSourceTest(unittest.TestCase):
+    """Öltemperatur: nur bei 'Kennnummer unbekannt' auf die Standard-PID wechseln."""
+
+    def source_after(self, nrc):
+        elm = ELM327(SimulatedELM())
+        elm.init()
+        live = LiveReader(elm)
+        elm.uds_read = lambda did, timeout=1.5: (dec.UDS_NEG, nrc)
+        self.assertIsNone(live._oil())
+        return live.oil_source
+
+    def test_busy_keeps_did(self):
+        self.assertEqual(self.source_after(0x21), "22 11BD")
+
+    def test_unknown_did_switches(self):
+        self.assertEqual(self.source_after(0x31), "015C")
+
+
 class PortTest(unittest.TestCase):
     """Anschlüsse und Fehlermeldungen unter Windows und Linux."""
 

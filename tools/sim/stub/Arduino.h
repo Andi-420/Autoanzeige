@@ -46,7 +46,12 @@ class String {
 };
 struct SerialC{ template<class T> void print(T){} template<class T> void println(T){} void println(){} template<class...A> void printf(const char*,A...){} void flush(){} void begin(int){} explicit operator bool(){return true;} };
 extern SerialC Serial;
-class HardwareSerial{public:HardwareSerial(int){} void begin(int,int,int,int){} int available(){return 0;} int read(){return -1;} template<class T> void print(T){}};
+// Serielle Schnittstelle zum ELM327: Tests koennen ueber elmReply Antworten vorgeben
+extern const char* (*elmReply)(const char *cmd);
+class HardwareSerial{ std::string in,out; public:HardwareSerial(int){} void begin(int,int,int,int){}
+  int available(){return in.size();} int read(){if(in.empty())return -1;char c=in[0];in.erase(0,1);return (unsigned char)c;}
+  void print(const char*t){out+=t;}
+  void print(char c){ if(c!='\r'){out+=c;return;} if(elmReply){in+=elmReply(out.c_str());in+="\r\r>";} out.clear(); }};
 // FreeRTOS
 typedef void* SemaphoreHandle_t;
 #define portMAX_DELAY 0xffffffff
