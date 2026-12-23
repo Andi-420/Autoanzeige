@@ -105,6 +105,26 @@ int main(){
       char fn[64]; snprintf(fn,64,"out_boost_ana%d.ppm",i); save(fn); }
     printf("Seite boost_analog:\n"); total+=check(screens[PAGE_BOOST],"boost_analog");
     boost_set_analog(false,false); gOilTemp=95; }
+#if MOTOR_DIESEL
+  // Diesel: Russmenge + Regenerations-Laempchen in allen Zustaenden
+  { gDpfSootG=21.4f; gDpfSootOK=true; gDpfRegenS=312; gDpfRegenOK=true; gSpeedOK=true;
+    const int rpm[]={2300,1600,850}, spd[]={90,60,0};
+    for(int i=0;i<3;i++){ gRPM=rpm[i]; gSpeed=spd[i]; regen_update(); regenBlinkOn=false; regen_blink_cb(nullptr);
+      curPage=PAGE_MAIN; refresh_main(); lv_screen_load(screens[PAGE_MAIN]); fakeMs+=1000; lv_refr_now(display);
+      char fn[64]; snprintf(fn,64,"out_diesel_main%d.ppm",i); save(fn);
+      printf("Seite diesel_main%d:\n",i); total+=check(screens[PAGE_MAIN],"diesel_main");
+      curPage=PAGE_BOOST; gBoostBar=0.9f; refresh_boost(); boostSnap=true; boost_smooth_cb(nullptr);
+      lv_screen_load(screens[PAGE_BOOST]); fakeMs+=1000; lv_refr_now(display);
+      snprintf(fn,64,"out_diesel_boost%d.ppm",i); save(fn);
+      printf("Seite diesel_boost%d:\n",i); total+=check(screens[PAGE_BOOST],"diesel_boost");
+      boost_set_analog(true,false); boostSnap=true; boost_smooth_cb(nullptr); lv_refr_now(display);
+      snprintf(fn,64,"out_diesel_ana%d.ppm",i); save(fn);
+      printf("Seite diesel_ana%d:\n",i); total+=check(screens[PAGE_BOOST],"diesel_ana");
+      boost_set_analog(false,false); }
+    gDpfRegenS=0; regen_update();
+    if(regenState!=0||!lv_obj_has_flag(regenBox[0],LV_OBJ_FLAG_HIDDEN)){printf("FEHLER Laempchen geht nicht aus\n");return 2;}
+    gDpfSootOK=false; refresh_main(); }
+#endif
   printf("Gesamt ausserhalb: %d\n",total);
   return total ? 1 : 0;
 }
